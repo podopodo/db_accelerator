@@ -1,0 +1,32 @@
+# One database, reached directly and through the accelerator, for measurements
+# without an application.
+name: dba-bench-sql
+
+services:
+  db:
+    image: mysql:8.4
+    # sysbench 1.0 does not know the default login method of MySQL 8.4.
+    command: ["--max-connections=${DB_CONNECTIONS:-151}", "--mysql-native-password=ON", "--innodb-buffer-pool-size=512M"]
+    cpus: 6
+    mem_limit: 3g
+    environment: { MYSQL_DATABASE: bench, MYSQL_USER: bench, MYSQL_PASSWORD: bench-only-password, MYSQL_ROOT_PASSWORD: bench-only-root }
+    volumes: [data:/var/lib/mysql]
+    healthcheck: { test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-pbench-only-root"], interval: 1s, timeout: 3s, retries: 90 }
+
+  accelerator:
+    image: dba-bench-accelerator
+    build: ../..
+    cpus: 4
+    mem_limit: 1g
+    environment:
+      DBA_UPSTREAM_HOST: db
+      DBA_UPSTREAM_USER: bench
+      DBA_UPSTREAM_DATABASE: bench
+      DBA_UPSTREAM_PASSWORD: bench-only-password
+      DBA_MAX_UPSTREAM_CONNECTIONS: ${POOL:-50}
+      DBA_MYSQL_CLIENT_USER: bench
+      DBA_CLIENT_PASSWORD: bench-only-password
+      DBA_ADMIN_TOKEN: bench-only-admin-token
+    depends_on: { db: { condition: service_healthy } }
+
+volumes: { data: }

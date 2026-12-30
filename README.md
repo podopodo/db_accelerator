@@ -15,6 +15,7 @@ Database Accelerator sits between your application and one MySQL or MariaDB serv
 
 - **Shares connections.** A client uses a database connection only while a statement runs or a transaction is open. Hundreds of idle PHP workers need none.
 - **Behaves like the database.** Responses are forwarded byte for byte. Session settings, `LAST_INSERT_ID()`, warnings, transactions, prepared statements and stored procedures follow the client, not the connection.
+- **Keeps transactions whole.** A transaction runs on one database connection from start to end. [Tested](docs/SESSION_CONTRACT.md#can-you-rely-on-transactions) with killed connections and crashed servers.
 - **Absorbs peaks.** When every connection is busy, statements wait in a bounded queue. When the wait gets too long, the client gets a clear error.
 - **Survives restarts.** A database restart of up to 8 seconds only delays new statements. After that, clients get errors at once until the database is back.
 - **Shows what happens.** The console names the slowest statements, who holds connections and why, and what to do about it. Prometheus can read the same numbers.
@@ -23,7 +24,9 @@ It is not a database, replica, cache or write queue. A write succeeds only after
 
 ### What it costs
 
-Each statement takes one more network hop. On one Windows machine with a local MariaDB, `SELECT 1` took 50 µs directly and 108 µs through the accelerator. A single fast client is therefore slower. You gain when connections are the bottleneck: when many processes connect for every request, or when the server runs out of connections. In a test with 20 visitors, WordPress was as fast as before and opened 30 connections instead of 1,270. BookStack, a Laravel application with many small statements, served about 14% fewer pages. See [benchmarks](docs/BENCHMARKING.md).
+Each statement takes one more network hop, about 0.1 ms. A WordPress page took 36 instead of 33 ms, and a page of BookStack, a Laravel application, 32 instead of 28 ms.
+
+You gain when connections are the bottleneck. A MySQL server with its usual 151 connections began to refuse requests at 300 to 1,000 per second, depending on how long each one took. Through the accelerator, it served 2,000 per second without an error. If your server never runs out of connections, the accelerator does not make it faster. See [benchmarks](docs/BENCHMARKING.md), which you can [repeat](bench/compare/README.md).
 
 ## Two modes
 

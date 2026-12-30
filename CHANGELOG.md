@@ -26,7 +26,8 @@ The pooled gateway was rebuilt. Applications can now use it unchanged.
 - `limits.queue_timeout`, `limits.statement_timeout` and `limits.client_idle_timeout`.
 - New console with live health, a map of connections, charts for up to one hour, statement statistics, a client list with a disconnect action, events, and connection snippets.
 - Prometheus metrics at `/metrics`, and `/api/v1/series`, `/statements`, `/sessions` and `/events`.
-- A soak test with injected faults, and a comparison with WordPress and BookStack in Docker.
+- A soak test with injected faults.
+- `bench/compare`: a comparison in Docker of latency, traffic without errors and transactions, with and without the accelerator, using WordPress, BookStack, sysbench and TPC-C.
 
 ### Changed
 

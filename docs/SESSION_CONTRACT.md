@@ -26,4 +26,25 @@ A client holds its connection while it has an open transaction, `autocommit=0` w
 - State that was lost with a connection is never replaced by a guess. The client is disconnected instead. Applications already handle this, because a direct connection can break in the same way.
 - An idle connection in the pool holds no state of any client.
 
+## Can you rely on transactions?
+
+Yes, as much as with a direct connection. The database runs the transaction, with its own locks and isolation levels. The accelerator gives it one connection from `BEGIN` to `COMMIT` or `ROLLBACK` and forwards the database's answer to `COMMIT`.
+
+`bench/compare/ledger` checks this. 100 clients move money between accounts, and at the end the database must agree with what every client was told. On 2026-12-31 it ran for 50 seconds on MySQL 8.4 while connections were killed and servers crashed:
+
+| | Direct | Through the accelerator |
+|---|---|---|
+| Killed connections | 411 | 402 |
+| Crashes | database twice | database twice, accelerator once |
+| Confirmed transfers | 43,017 | 60,902 |
+| Confirmed transfers that were missing | 0 | 0 |
+| Transfers applied in part, or twice, or after an error | 0 | 0 |
+| Connection lost during `COMMIT` | 27, of which 21 were saved | 66, of which 55 were saved |
+
+What an application has to know:
+
+- **A connection lost during `COMMIT` leaves the outcome open.** This is so with every database client. The accelerator says it in the error and never guesses. For payments and orders, save a unique number with the transaction, and look it up before trying again.
+- **Transactions need connections.** Each open one holds one of `limits.max_upstream_connections`. When long transactions hold all of them, everyone else waits, also for simple reads, and gets error 1040 after `limits.queue_timeout`. In the test above, readers finished about 85 times fewer queries than directly, because 100 writers fought for 50 rows on 50 connections. Keep transactions short, and do not wait for other services inside them.
+- **A transaction that a crash interrupts fails**, as it does directly. The application starts it again.
+
 The tests in `internal/gateway/session_integration_test.go` compare the accelerator with a direct connection, and `soak_integration_test.go` checks the rules while connections are killed.

@@ -31,4 +31,5 @@ accelerator.managed.yaml
 Thumbs.db
 
 # Test and benchmark artifacts kept locally
+__pycache__/
 /artifacts/

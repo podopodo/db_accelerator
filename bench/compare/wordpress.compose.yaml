@@ -1,0 +1,64 @@
+# The same WordPress twice on one MySQL: "direct" uses the database, "accel"
+# uses the accelerator. Files and data are shared, only the database host differs.
+name: dba-bench-wordpress
+
+x-site: &site
+  image: wordpress:php8.2-apache
+  cpus: 6
+  mem_limit: 3g
+  volumes: [site:/var/www/html]
+
+x-env: &env
+  WORDPRESS_DB_NAME: bench
+  WORDPRESS_DB_USER: bench
+  WORDPRESS_DB_PASSWORD: bench-only-password
+  WORDPRESS_CONFIG_EXTRA: |
+    define('WP_HOME', 'http://bench.test');
+    define('WP_SITEURL', WP_HOME);
+    define('DISABLE_WP_CRON', true);
+    define('AUTOMATIC_UPDATER_DISABLED', true);
+
+services:
+  db:
+    image: mysql:8.4
+    command: ["--max-connections=${DB_CONNECTIONS:-30}"]
+    cpus: 4
+    mem_limit: 2g
+    environment: { MYSQL_DATABASE: bench, MYSQL_USER: bench, MYSQL_PASSWORD: bench-only-password, MYSQL_ROOT_PASSWORD: bench-only-root }
+    volumes: [data:/var/lib/mysql]
+    healthcheck: { test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-pbench-only-root"], interval: 1s, timeout: 3s, retries: 90 }
+
+  accelerator:
+    image: dba-bench-accelerator
+    build: ../..
+    cpus: 2
+    mem_limit: 512m
+    environment:
+      DBA_UPSTREAM_HOST: db
+      DBA_UPSTREAM_USER: bench
+      DBA_UPSTREAM_DATABASE: bench
+      DBA_UPSTREAM_PASSWORD: bench-only-password
+      DBA_MAX_UPSTREAM_CONNECTIONS: ${POOL:-20}
+      DBA_MYSQL_CLIENT_USER: bench
+      DBA_CLIENT_PASSWORD: bench-only-password
+      DBA_ADMIN_TOKEN: bench-only-admin-token
+    depends_on: { db: { condition: service_healthy } }
+
+  direct:
+    <<: *site
+    environment: { <<: *env, WORDPRESS_DB_HOST: db }
+    depends_on: { db: { condition: service_healthy } }
+
+  accel:
+    <<: *site
+    environment: { <<: *env, WORDPRESS_DB_HOST: "accelerator:3307" }
+    depends_on: { accelerator: { condition: service_healthy }, direct: { condition: service_started } }
+
+  setup:
+    image: wordpress:cli-php8.2
+    profiles: [setup]
+    user: "33:33"
+    environment: { <<: *env, WORDPRESS_DB_HOST: "accelerator:3307", HOME: /tmp }
+    volumes: [site:/var/www/html]
+
+volumes: { site: , data: }

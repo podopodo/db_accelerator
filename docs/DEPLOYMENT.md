@@ -8,11 +8,13 @@ Run it on the application's machine or next to it. Every statement passes throug
 
 | Setting | Advice |
 |---|---|
-| `limits.max_upstream_connections` | The most statements that run at the same time. Start with 4 times the database's CPU cores. It must stay below the server's `max_connections` (151 by default) minus what other programs use. |
+| `limits.max_upstream_connections` | The most statements that run at the same time. Start with 4 times the database's CPU cores. It must stay below the server's `max_connections` (151 by default) minus what other programs use. Unused connections stay open for a minute and count too. |
 | `limits.max_logical_connections` | At least the number of workers of your application that can be connected at once. |
 | `limits.queue_timeout` | How long a statement waits for a free connection before the client gets error 1040. New statements also wait up to 80% of this time for a database that restarts. |
 | `limits.statement_timeout` | Off by default. Cancels statements that run longer. |
 | `limits.client_idle_timeout` | Closes clients that have been idle for longer, like the server's `wait_timeout`. |
+
+Give the accelerator processors: with 4 it passed on about 30,000 small statements per second. It needs little memory, 66 MiB with 3,000 clients.
 
 More connections do not make a database faster. When the console shows waiting statements, first look for slow statements and long transactions.
 

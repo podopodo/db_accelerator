@@ -1,0 +1,63 @@
+# BookStack, a Laravel application, twice on one MariaDB: "direct" uses the
+# database, "accel" uses the accelerator. Sessions, cache and queue are in the
+# database too.
+name: dba-bench-bookstack
+
+x-app: &app
+  image: lscr.io/linuxserver/bookstack:latest
+  cpus: 6
+  mem_limit: 3g
+
+x-env: &env
+  PUID: 1000
+  PGID: 1000
+  APP_URL: http://bench.test
+  APP_KEY: base64:YmVuY2gtb25seS1rZXktMzItYnl0ZXMtbG9uZy0wMDA=
+  DB_DATABASE: bench
+  DB_USERNAME: bench
+  DB_PASSWORD: bench-only-password
+  SESSION_DRIVER: database
+  CACHE_DRIVER: database
+  QUEUE_CONNECTION: database
+  API_REQUESTS_PER_MIN: 1000000
+
+services:
+  db:
+    image: mariadb:11
+    command: ["--max-connections=${DB_CONNECTIONS:-30}"]
+    cpus: 4
+    mem_limit: 2g
+    environment: { MARIADB_DATABASE: bench, MARIADB_USER: bench, MARIADB_PASSWORD: bench-only-password, MARIADB_ROOT_PASSWORD: bench-only-root }
+    volumes: [data:/var/lib/mysql]
+    healthcheck: { test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"], interval: 1s, timeout: 3s, retries: 90 }
+
+  accelerator:
+    image: dba-bench-accelerator
+    build: ../..
+    cpus: 2
+    mem_limit: 512m
+    environment:
+      DBA_UPSTREAM_HOST: db
+      DBA_UPSTREAM_USER: bench
+      DBA_UPSTREAM_DATABASE: bench
+      DBA_UPSTREAM_PASSWORD: bench-only-password
+      DBA_MAX_UPSTREAM_CONNECTIONS: ${POOL:-20}
+      DBA_MYSQL_CLIENT_USER: bench
+      DBA_CLIENT_PASSWORD: bench-only-password
+      DBA_ADMIN_TOKEN: bench-only-admin-token
+    depends_on: { db: { condition: service_healthy } }
+
+  accel:
+    <<: *app
+    environment: { <<: *env, DB_HOST: accelerator, DB_PORT: 3307 }
+    volumes: [accel:/config, ./php-fpm.conf:/etc/php84/php-fpm.d/zz-bench.conf:ro, ./php-fpm.conf:/etc/php85/php-fpm.d/zz-bench.conf:ro]
+    depends_on: { accelerator: { condition: service_healthy } }
+
+  # Starts second, because the first one creates the tables.
+  direct:
+    <<: *app
+    environment: { <<: *env, DB_HOST: db, DB_PORT: 3306 }
+    volumes: [direct:/config, ./php-fpm.conf:/etc/php84/php-fpm.d/zz-bench.conf:ro, ./php-fpm.conf:/etc/php85/php-fpm.d/zz-bench.conf:ro]
+    depends_on: { accel: { condition: service_started } }
+
+volumes: { data: , accel: , direct: }
