@@ -66,6 +66,13 @@ type LimitsConfig struct {
 	MaxUpstreamConnections int   `yaml:"max_upstream_connections" json:"max_upstream_connections"`
 	MaxQueuedRequests      int   `yaml:"max_queued_requests" json:"max_queued_requests"`
 	MaxQueuedBytes         int64 `yaml:"max_queued_bytes" json:"max_queued_bytes"`
+	// QueueTimeout is how long a request waits for a free database connection.
+	QueueTimeout string `yaml:"queue_timeout" json:"queue_timeout"`
+	// StatementTimeout cancels a statement that has not produced its first
+	// result by then. "0s" means no limit, as in MySQL.
+	StatementTimeout string `yaml:"statement_timeout" json:"statement_timeout"`
+	// ClientIdleTimeout closes a client that sends nothing for this long.
+	ClientIdleTimeout string `yaml:"client_idle_timeout" json:"client_idle_timeout"`
 }
 
 type LoggingConfig struct {
@@ -90,6 +97,7 @@ type LoadOptions struct {
 }
 
 // Default returns safe foundation defaults. Upstream execution is disabled.
+// tags: config
 func Default() Config {
 	return Config{
 		Version: CurrentVersion,
@@ -118,15 +126,19 @@ func Default() Config {
 		},
 		Limits: LimitsConfig{
 			MaxLogicalConnections:  10_000,
-			MaxUpstreamConnections: 200,
+			MaxUpstreamConnections: 50,
 			MaxQueuedRequests:      5_000,
 			MaxQueuedBytes:         64 << 20,
+			QueueTimeout:           "10s",
+			StatementTimeout:       "0s",
+			ClientIdleTimeout:      "8h",
 		},
 		Logging: LoggingConfig{Level: "info"},
 	}
 }
 
 // Load applies defaults, YAML, environment, flags, and managed overlay in that order.
+// tags: config
 func Load(options LoadOptions) (Config, error) {
 	cfg := Default()
 	lookup := options.LookupEnv
@@ -180,6 +192,7 @@ func Load(options LoadOptions) (Config, error) {
 	return cfg, nil
 }
 
+// tags: config
 func decodeFile(path string, target *Config) error {
 	file, err := os.Open(path)
 	if err != nil {
@@ -202,6 +215,7 @@ func decodeFile(path string, target *Config) error {
 	return nil
 }
 
+// tags: config
 func applyOverrides(cfg *Config, overrides Overrides) {
 	if overrides.MySQLListen != nil {
 		cfg.Server.MySQLListen = *overrides.MySQLListen
@@ -217,6 +231,7 @@ func applyOverrides(cfg *Config, overrides Overrides) {
 	}
 }
 
+// tags: config
 func applyEnvironment(cfg *Config, lookup func(string) (string, bool)) error {
 	setString(lookup, "DBA_MYSQL_LISTEN", &cfg.Server.MySQLListen)
 	setString(lookup, "DBA_MYSQL_MODE", &cfg.Server.MySQLMode)
@@ -229,6 +244,9 @@ func applyEnvironment(cfg *Config, lookup func(string) (string, bool)) error {
 	setString(lookup, "DBA_ADMIN_TOKEN_ENV", &cfg.Server.AdminTokenEnv)
 	setString(lookup, "DBA_SHUTDOWN_TIMEOUT", &cfg.Server.ShutdownTimeout)
 	setString(lookup, "DBA_DATA_DIR", &cfg.Server.DataDir)
+	setString(lookup, "DBA_QUEUE_TIMEOUT", &cfg.Limits.QueueTimeout)
+	setString(lookup, "DBA_STATEMENT_TIMEOUT", &cfg.Limits.StatementTimeout)
+	setString(lookup, "DBA_CLIENT_IDLE_TIMEOUT", &cfg.Limits.ClientIdleTimeout)
 	setString(lookup, "DBA_LOG_LEVEL", &cfg.Logging.Level)
 	setString(lookup, "DBA_UPSTREAM_HOST", &cfg.Upstream.Host)
 	setString(lookup, "DBA_UPSTREAM_USER", &cfg.Upstream.User)
@@ -274,12 +292,14 @@ func applyEnvironment(cfg *Config, lookup func(string) (string, bool)) error {
 	return nil
 }
 
+// tags: config
 func setString(lookup func(string) (string, bool), name string, target *string) {
 	if value, ok := lookup(name); ok {
 		*target = value
 	}
 }
 
+// tags: config
 func setBool(lookup func(string) (string, bool), name string, target *bool) error {
 	value, ok := lookup(name)
 	if !ok {
@@ -293,6 +313,7 @@ func setBool(lookup func(string) (string, bool), name string, target *bool) erro
 	return nil
 }
 
+// tags: config
 func setInt(lookup func(string) (string, bool), name string, target *int) error {
 	value, ok := lookup(name)
 	if !ok {
@@ -307,6 +328,7 @@ func setInt(lookup func(string) (string, bool), name string, target *int) error 
 }
 
 // Validate rejects configuration before any listener opens.
+// tags: config
 func (c Config) Validate() error {
 	var problems []string
 	if c.Version != CurrentVersion {
@@ -337,6 +359,8 @@ func (c Config) Validate() error {
 	}
 	if err := validateAddress(c.Server.AdminListen); err != nil {
 		problems = append(problems, "server.admin_listen: "+err.Error())
+	} else if !isLoopbackAddress(c.Server.AdminListen) && strings.TrimSpace(c.Server.AdminTokenEnv) == "" {
+		problems = append(problems, "server.admin_token_env is required unless server.admin_listen uses loopback")
 	}
 	if c.Server.MySQLListen == c.Server.AdminListen {
 		problems = append(problems, "server mysql and admin listeners must differ")
@@ -358,6 +382,9 @@ func (c Config) Validate() error {
 	}
 	if c.Limits.MaxQueuedRequests < 0 || c.Limits.MaxQueuedBytes < 0 {
 		problems = append(problems, "queue limits cannot be negative")
+	}
+	if _, _, _, err := c.SessionDurations(); err != nil {
+		problems = append(problems, err.Error())
 	}
 	if !oneOf(strings.ToLower(c.Logging.Level), "debug", "info", "warn", "error") {
 		problems = append(problems, "logging.level must be debug, info, warn, or error")
@@ -401,6 +428,7 @@ func (c Config) Validate() error {
 	return nil
 }
 
+// tags: config
 func isLoopbackAddress(address string) bool {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
@@ -413,6 +441,7 @@ func isLoopbackAddress(address string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// tags: config
 func validateAddress(address string) error {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
@@ -428,6 +457,7 @@ func validateAddress(address string) error {
 	return nil
 }
 
+// tags: config
 func oneOf(value string, allowed ...string) bool {
 	for _, candidate := range allowed {
 		if value == candidate {
@@ -438,6 +468,7 @@ func oneOf(value string, allowed ...string) bool {
 }
 
 // ShutdownDuration parses the bounded graceful-shutdown duration.
+// tags: config, server_shutdown
 func (c Config) ShutdownDuration() (time.Duration, error) {
 	duration, err := time.ParseDuration(c.Server.ShutdownTimeout)
 	if err != nil {
@@ -449,6 +480,7 @@ func (c Config) ShutdownDuration() (time.Duration, error) {
 	return duration, nil
 }
 
+// tags: config
 func boundedDuration(value string, minimum, maximum time.Duration) (time.Duration, error) {
 	duration, err := time.ParseDuration(value)
 	if err != nil {
@@ -461,6 +493,7 @@ func boundedDuration(value string, minimum, maximum time.Duration) (time.Duratio
 }
 
 // UpstreamDurations returns validated connector and probe limits.
+// tags: config
 func (c Config) UpstreamDurations() (connect, read, write, health time.Duration, err error) {
 	values := []*time.Duration{&connect, &read, &write, &health}
 	settings := []string{c.Upstream.ConnectTimeout, c.Upstream.ReadTimeout, c.Upstream.WriteTimeout, c.Upstream.HealthTimeout}
@@ -473,12 +506,30 @@ func (c Config) UpstreamDurations() (connect, read, write, health time.Duration,
 	return connect, read, write, health, nil
 }
 
+// SessionDurations returns the validated client session limits. A statement
+// limit of zero means none.
+// tags: config, session_limits
+func (c Config) SessionDurations() (idle, queue, statement time.Duration, err error) {
+	if idle, err = boundedDuration(c.Limits.ClientIdleTimeout, time.Second, 7*24*time.Hour); err != nil {
+		return 0, 0, 0, fmt.Errorf("limits.client_idle_timeout: %w", err)
+	}
+	if queue, err = boundedDuration(c.Limits.QueueTimeout, 10*time.Millisecond, 10*time.Minute); err != nil {
+		return 0, 0, 0, fmt.Errorf("limits.queue_timeout: %w", err)
+	}
+	if statement, err = boundedDuration(c.Limits.StatementTimeout, 0, 24*time.Hour); err != nil {
+		return 0, 0, 0, fmt.Errorf("limits.statement_timeout: %w", err)
+	}
+	return idle, queue, statement, nil
+}
+
 // RedactedJSON returns printable configuration without resolved secret values.
+// tags: config
 func (c Config) RedactedJSON() ([]byte, error) {
 	return json.MarshalIndent(c, "", "  ")
 }
 
 // WriteDefault writes a non-secret starter configuration.
+// tags: config
 func WriteDefault(path string, force bool) error {
 	flags := os.O_WRONLY | os.O_CREATE
 	if force {
@@ -499,7 +550,9 @@ const exampleYAML = `version: 1
 
 server:
   mysql_listen: 127.0.0.1:3307
-  mysql_mode: transparent
+  mysql_mode: pooled
+  mysql_client_user: accelerator
+  mysql_client_password_env: DBA_CLIENT_PASSWORD
   admin_listen: 127.0.0.1:9090
   admin_token_env: DBA_ADMIN_TOKEN
   shutdown_timeout: 15s
@@ -523,9 +576,12 @@ upstream:
 
 limits:
   max_logical_connections: 10000
-  max_upstream_connections: 200
+  max_upstream_connections: 50
   max_queued_requests: 5000
   max_queued_bytes: 67108864
+  queue_timeout: 10s
+  statement_timeout: 0s
+  client_idle_timeout: 8h
 
 logging:
   level: info

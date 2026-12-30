@@ -1,6 +1,26 @@
 # Deployment
 
-Database Accelerator is experimental. Keep backups. Test rollback. Do not place it in front of production or financial workloads yet.
+Database Accelerator is a beta. Test it with a copy of your application first, and keep the direct connection settings so you can go back.
+
+Run it on the application's machine or next to it. Every statement passes through, so the way to it should be short.
+
+## Choose the limits
+
+| Setting | Advice |
+|---|---|
+| `limits.max_upstream_connections` | The most statements that run at the same time. Start with 4 times the database's CPU cores. It must stay below the server's `max_connections` (151 by default) minus what other programs use. |
+| `limits.max_logical_connections` | At least the number of workers of your application that can be connected at once. |
+| `limits.queue_timeout` | How long a statement waits for a free connection before the client gets error 1040. New statements also wait up to 80% of this time for a database that restarts. |
+| `limits.statement_timeout` | Off by default. Cancels statements that run longer. |
+| `limits.client_idle_timeout` | Closes clients that have been idle for longer, like the server's `wait_timeout`. |
+
+More connections do not make a database faster. When the console shows waiting statements, first look for slow statements and long transactions.
+
+## The database account
+
+All clients of a pooled accelerator act as the account in `upstream.user`. Give it only what the application needs. Do not use `root`, and do not grant `SUPER`, `FILE` or `PROCESS`.
+
+`KILL QUERY` for its own connections needs no extra privilege.
 
 ## Docker Compose
 
@@ -12,9 +32,9 @@ Create local secret files:
 .secrets/upstream_password
 ```
 
-The admin token must contain at least 16 characters. The accelerator-side client password must contain at least 12 characters and must differ from the upstream password. Files under `.secrets/` are ignored by Git.
+The admin token must contain at least 16 characters. The client password must contain at least 12 characters and must differ from the database password. Files under `.secrets/` are ignored by Git.
 
-Set non-secret connection values in your shell or a local `.env` file, then start:
+Set the other values in your shell or a local `.env` file, then start:
 
 ```text
 DBA_UPSTREAM_HOST=host.docker.internal
@@ -25,35 +45,45 @@ DBA_MYSQL_CLIENT_USER=accelerator
 docker compose up --build -d
 ```
 
-Defaults expose:
+Both ports are published on the host's loopback address only:
 
-- MySQL protocol: `127.0.0.1:13307` from the host.
-- Admin dashboard: `http://127.0.0.1:19090/`.
+- MySQL protocol: `127.0.0.1:13307`
+- Console: `http://127.0.0.1:19090/`
 
-Change host ports with `DBA_MYSQL_PORT` and `DBA_ADMIN_PORT`.
+Change the ports with `DBA_MYSQL_PORT` and `DBA_ADMIN_PORT`. `DBA_BIND_ADDRESS` publishes them on another address; read the next section first. Containers in the same Compose network reach the accelerator as `accelerator:3307` without a published port.
 
-For an intentional passwordless local MariaDB account, leave `.secrets/upstream_password` empty and set `DBA_UPSTREAM_ALLOW_EMPTY_PASSWORD=true`. Never use that pattern outside isolated development.
+For an intentional passwordless local MariaDB account, leave `.secrets/upstream_password` empty and set `DBA_UPSTREAM_ALLOW_EMPTY_PASSWORD=true`. Never do that outside isolated development.
 
-## Container security choices
+The container runs as UID 10001 with a read-only file system, without Linux capabilities, and with `no-new-privileges`.
 
-- Runs as UID/GID 10001, not root.
-- Uses a read-only root filesystem, drops all Linux capabilities, and enables `no-new-privileges` in Compose.
-- Reads credentials from Compose secret mounts through `NAME_FILE` variables.
-- Keeps the application-facing client credential separate from the upstream database credential.
-- Keeps runtime state in a named volume.
-- Uses the binary's `/readyz` probe for container health.
-- Includes CA certificates for upstream TLS.
+## Networks and encryption
 
-For client-to-accelerator encryption, set `server.mysql_tls_mode: required`, mount a PEM certificate and private key, and set `mysql_tls_cert_file` plus `mysql_tls_key_file`. New handshakes reload the files, expired/not-yet-valid certificates fail closed, and certificate expiry appears in runtime diagnostics. Without required TLS, use loopback or set `mysql_allow_insecure_network: true` only when the container/host boundary is explicitly protected. The admin listener is HTTP with token authentication; do not expose it directly to the public internet.
+- **Clients to the accelerator.** Set `server.mysql_tls_mode: required` with `mysql_tls_cert_file` and `mysql_tls_key_file`. New connections use a replaced certificate without a restart. Without TLS the listener must stay on loopback, unless `mysql_allow_insecure_network: true` says that the network is protected in another way.
+- **Accelerator to the database.** `upstream.tls_mode` works like the MySQL client's `--ssl-mode`. Use `verify-full` across networks; `preferred` does not protect against an attacker in between.
+- **Console.** It speaks plain HTTP. Reach it through an SSH tunnel or a reverse proxy with HTTPS. Do not expose it to the internet.
 
-## Build image directly
+## Watch it
+
+`/metrics` serves Prometheus metrics and takes the admin token as a bearer token. The Setup page has the scrape configuration. Useful alerts:
+
+| Alert | Condition |
+|---|---|
+| Database unreachable | `dba_database_up == 0` for 1 minute |
+| Statements refused | `increase(dba_refusals_total{reason=~"queue_.*"}[5m]) > 0` |
+| Pool exhausted | `dba_waiting_statements > 0` for 5 minutes |
+
+`/readyz` says whether the process serves clients. It does not depend on the database, because restarting the accelerator would not bring the database back.
+
+## Update and stop
+
+On `SIGTERM` the accelerator accepts no new clients, disconnects idle ones, and lets open transactions finish for up to `server.shutdown_timeout`. Give the service manager a longer stop timeout than that. Applications reconnect as they would after a database restart.
+
+## Build the image directly
 
 ```text
 docker build \
-  --build-arg VERSION=v0.0.4-experimental.1 \
+  --build-arg VERSION=<tag> \
   --build-arg COMMIT=<git-sha> \
   --build-arg BUILD_DATE=<rfc3339-time> \
-  -t database-accelerator:experimental .
+  -t database-accelerator .
 ```
-
-The multi-stage build produces a CGO-free binary. The final image contains the binary, container configuration, CA certificates, and time-zone data—not the Go toolchain.

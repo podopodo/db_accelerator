@@ -9,9 +9,10 @@ services:
     image: ghcr.io/podopodo/db_accelerator:${DBA_IMAGE_TAG:-experimental}
     restart: unless-stopped
     init: true
+    stop_grace_period: 20s # longer than server.shutdown_timeout
     ports:
-      - "${DBA_MYSQL_PORT:-13307}:3307"
-      - "${DBA_ADMIN_PORT:-19090}:9090"
+      - "${DBA_BIND_ADDRESS:-127.0.0.1}:${DBA_MYSQL_PORT:-13307}:3307"
+      - "${DBA_BIND_ADDRESS:-127.0.0.1}:${DBA_ADMIN_PORT:-19090}:9090"
     environment:
       DBA_UPSTREAM_HOST: ${DBA_UPSTREAM_HOST:-host.docker.internal}
       DBA_UPSTREAM_PORT: ${DBA_UPSTREAM_PORT:-3306}

@@ -36,9 +36,12 @@ type Snapshot struct {
 	ClientToDBBytes    uint64            `json:"client_to_db_bytes"`
 	DBToClientBytes    uint64            `json:"db_to_client_bytes"`
 	ResetDiscardsTotal uint64            `json:"reset_discards_total"`
+	LocalAnswersTotal  uint64            `json:"local_answers_total"`
+	CancelledTotal     uint64            `json:"cancelled_total"`
 	CommitGeneration   uint64            `json:"commit_generation"`
 	RejectionReasons   map[string]uint64 `json:"rejection_reasons,omitempty"`
-	PinReasons         map[string]uint64 `json:"pin_reasons,omitempty"`
+	PinReasons         map[string]uint64 `json:"pin_reasons,omitempty"`  // since the start
+	HeldReasons        map[string]uint64 `json:"held_reasons,omitempty"` // at this moment
 	MaxConnections     int               `json:"max_connections"`
 	ClientTLSMode      string            `json:"client_tls_mode"`
 	ClientTLSExpires   *time.Time        `json:"client_tls_expires_at,omitempty"`
@@ -69,6 +72,7 @@ type Server struct {
 	dbToClientBytes atomic.Uint64
 }
 
+// tags: transparent_relay
 func New(config Config) (*Server, error) {
 	if _, _, err := net.SplitHostPort(config.ListenAddress); err != nil {
 		return nil, fmt.Errorf("relay listen address: %w", err)
@@ -92,6 +96,7 @@ func New(config Config) (*Server, error) {
 
 // Start opens the listener before returning and begins accepting in the
 // background. Shutdown is driven by context cancellation or an explicit call.
+// tags: transparent_relay
 func (s *Server) Start(ctx context.Context) error {
 	listener, err := net.Listen("tcp", s.config.ListenAddress)
 	if err != nil {
@@ -117,6 +122,7 @@ func (s *Server) Start(ctx context.Context) error {
 	return nil
 }
 
+// tags: transparent_relay
 func (s *Server) acceptLoop(ctx context.Context) {
 	defer close(s.done)
 	for {
@@ -143,6 +149,7 @@ func (s *Server) acceptLoop(ctx context.Context) {
 	}
 }
 
+// tags: transparent_relay
 func (s *Server) handle(ctx context.Context, client net.Conn) {
 	defer s.wg.Done()
 	defer func() {
@@ -176,6 +183,7 @@ func (s *Server) handle(ctx context.Context, client net.Conn) {
 	}
 }
 
+// tags: transparent_relay
 func copyStream(destination net.Conn, source net.Conn, counter *atomic.Uint64, result chan<- error) {
 	written, err := io.CopyBuffer(destination, source, make([]byte, 32<<10))
 	if written > 0 {
@@ -187,14 +195,17 @@ func copyStream(destination net.Conn, source net.Conn, counter *atomic.Uint64, r
 	result <- err
 }
 
+// tags: transparent_relay
 func meaningfulCopyError(err error) bool {
 	return err != nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, io.EOF)
 }
 
+// tags: transparent_relay
 func isClosedError(err error) bool {
 	return errors.Is(err, net.ErrClosed)
 }
 
+// tags: transparent_relay
 func (s *Server) track(connection net.Conn, add bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -205,6 +216,7 @@ func (s *Server) track(connection net.Conn, add bool) {
 	}
 }
 
+// tags: transparent_relay
 func (s *Server) setRunError(err error) {
 	s.errMu.Lock()
 	defer s.errMu.Unlock()
@@ -213,6 +225,7 @@ func (s *Server) setRunError(err error) {
 	}
 }
 
+// tags: transparent_relay, server_shutdown
 func (s *Server) stop() {
 	s.stopOnce.Do(func() {
 		s.mu.Lock()
@@ -226,6 +239,7 @@ func (s *Server) stop() {
 	})
 }
 
+// tags: transparent_relay, server_shutdown
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.stop()
 	waited := make(chan struct{})
@@ -248,6 +262,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}
 }
 
+// tags: transparent_relay
 func (s *Server) Address() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -257,6 +272,7 @@ func (s *Server) Address() string {
 	return s.listener.Addr().String()
 }
 
+// tags: transparent_relay, metrics
 func (s *Server) Snapshot() Snapshot {
 	return Snapshot{
 		Mode:             "transparent-1-to-1",

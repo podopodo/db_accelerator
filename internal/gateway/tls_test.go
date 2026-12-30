@@ -17,6 +17,7 @@ import (
 	"github.com/podopodo/db_accelerator/internal/config"
 )
 
+// tags: tls
 func TestClientTLSCertificateReloadAndExpiry(t *testing.T) {
 	now := time.Date(2026, time.July, 19, 0, 0, 0, 0, time.UTC)
 	directory := t.TempDir()
@@ -27,11 +28,10 @@ func TestClientTLSCertificateReloadAndExpiry(t *testing.T) {
 	server.MySQLTLSMode = "required"
 	server.MySQLTLSCertFile = certificatePath
 	server.MySQLTLSKeyFile = keyPath
-	tlsConfig, store, err := newClientTLS(server)
+	tlsConfig, store, err := newClientTLSWithClock(server, func() time.Time { return now })
 	if err != nil {
 		t.Fatal(err)
 	}
-	store.now = func() time.Time { return now }
 	loaded, err := tlsConfig.GetCertificate(nil)
 	if err != nil || loaded.Leaf.SerialNumber.Cmp(big.NewInt(1)) != 0 {
 		t.Fatalf("first certificate = %+v err=%v", loaded.Leaf, err)
@@ -55,6 +55,7 @@ func TestClientTLSCertificateReloadAndExpiry(t *testing.T) {
 	}
 }
 
+// tags: tls
 func TestClientTLSDisabledHasNoCertificate(t *testing.T) {
 	tlsConfig, store, err := newClientTLS(config.Default().Server)
 	if err != nil || tlsConfig != nil || store != nil {
@@ -62,6 +63,7 @@ func TestClientTLSDisabledHasNoCertificate(t *testing.T) {
 	}
 }
 
+// tags: tls
 func configureGatewayTestTLS(t *testing.T, cfg *config.Config) {
 	t.Helper()
 	now := time.Now().UTC()
@@ -74,8 +76,12 @@ func configureGatewayTestTLS(t *testing.T, cfg *config.Config) {
 	cfg.Server.MySQLTLSKeyFile = keyPath
 }
 
+// tags: tls
 func gatewayTestClientTLS(t *testing.T, cfg config.Config) *tls.Config {
 	t.Helper()
+	if cfg.Server.MySQLTLSMode != "required" {
+		return nil
+	}
 	certificate, err := os.ReadFile(cfg.Server.MySQLTLSCertFile)
 	if err != nil {
 		t.Fatal(err)
@@ -87,10 +93,12 @@ func gatewayTestClientTLS(t *testing.T, cfg config.Config) *tls.Config {
 	return &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots, ServerName: "127.0.0.1"}
 }
 
+// tags: tls
 func gatewayUntrustedClientTLS() *tls.Config {
 	return &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: x509.NewCertPool(), ServerName: "127.0.0.1"}
 }
 
+// tags: tls
 func writeGatewayCertificate(t *testing.T, certificatePath, keyPath string, notBefore, notAfter time.Time, serial int64) []byte {
 	t.Helper()
 	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)

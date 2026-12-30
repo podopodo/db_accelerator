@@ -12,6 +12,8 @@ const (
 	HeaderBytes      = 4
 	MaxFramePayload  = (1 << 24) - 1
 	DefaultMaxPacket = 64 << 20
+
+	readChunkBytes = 256 << 10
 )
 
 var (
@@ -34,10 +36,12 @@ type Codec struct {
 	framePayload    int
 }
 
+// tags: client_protocol
 func NewCodec(maxMessageBytes int) (*Codec, error) {
 	return newCodec(maxMessageBytes, MaxFramePayload)
 }
 
+// tags: client_protocol
 func newCodec(maxMessageBytes, framePayload int) (*Codec, error) {
 	if maxMessageBytes <= 0 || framePayload <= 0 || framePayload > MaxFramePayload {
 		return nil, ErrInvalidCodec
@@ -45,6 +49,7 @@ func newCodec(maxMessageBytes, framePayload int) (*Codec, error) {
 	return &Codec{maxMessageBytes: maxMessageBytes, framePayload: framePayload}, nil
 }
 
+// tags: client_protocol
 func (c *Codec) ReadMessage(reader io.Reader) (Message, error) {
 	var message Message
 	var expected uint8
@@ -66,10 +71,19 @@ func (c *Codec) ReadMessage(reader io.Reader) (Message, error) {
 			return Message{}, ErrMessageTooLarge
 		}
 
-		start := len(message.Payload)
-		message.Payload = append(message.Payload, make([]byte, length)...)
-		if _, err := io.ReadFull(reader, message.Payload[start:]); err != nil {
-			return Message{}, err
+		// Grow as bytes arrive. A peer that only claims a large frame must not
+		// make us allocate it.
+		for remaining := length; remaining > 0; {
+			chunk := min(remaining, readChunkBytes)
+			start := len(message.Payload)
+			message.Payload = append(message.Payload, make([]byte, chunk)...)
+			if _, err := io.ReadFull(reader, message.Payload[start:]); err != nil {
+				if errors.Is(err, io.EOF) {
+					err = io.ErrUnexpectedEOF
+				}
+				return Message{}, err
+			}
+			remaining -= chunk
 		}
 		message.Frames++
 		expected++
@@ -81,6 +95,7 @@ func (c *Codec) ReadMessage(reader io.Reader) (Message, error) {
 }
 
 // WriteMessage writes one logical message and returns the next packet sequence.
+// tags: client_protocol
 func (c *Codec) WriteMessage(writer io.Writer, sequence uint8, payload []byte) (uint8, error) {
 	if len(payload) > c.maxMessageBytes {
 		return sequence, ErrMessageTooLarge
@@ -99,6 +114,7 @@ func (c *Codec) WriteMessage(writer io.Writer, sequence uint8, payload []byte) (
 	return sequence + 1, nil
 }
 
+// tags: client_protocol
 func writeFrame(writer io.Writer, sequence uint8, payload []byte) error {
 	if len(payload) > MaxFramePayload {
 		return ErrMessageTooLarge
@@ -112,6 +128,7 @@ func writeFrame(writer io.Writer, sequence uint8, payload []byte) error {
 	return writeAll(writer, payload)
 }
 
+// tags: client_protocol
 func writeAll(writer io.Writer, data []byte) error {
 	for len(data) > 0 {
 		written, err := writer.Write(data)

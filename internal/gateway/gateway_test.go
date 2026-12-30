@@ -1,127 +1,164 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/podopodo/db_accelerator/internal/config"
+	"github.com/podopodo/db_accelerator/internal/pool"
 	protocol "github.com/podopodo/db_accelerator/internal/protocol/mysql"
+	"github.com/podopodo/db_accelerator/internal/sqlscan"
+	"github.com/podopodo/db_accelerator/internal/wire"
 )
 
-func TestAcquireBoundsWaitingRequests(t *testing.T) {
-	cfg := config.Default()
-	cfg.Limits.MaxUpstreamConnections = 1
-	cfg.Limits.MaxQueuedRequests = 1
-	cfg.Limits.MaxQueuedBytes = 8
-	service := &Service{
-		cfg:       cfg,
-		admission: make(chan struct{}, 1),
-		queue:     make(chan struct{}, 1),
-	}
-
-	firstRelease, err := service.acquire(context.Background(), 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	result := make(chan error, 1)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		release, acquireErr := service.acquire(ctx, 4)
-		if release != nil {
-			release()
+// tags: gateway_query, failure_recovery
+func TestClientErrorTellsDriversWhatHappened(t *testing.T) {
+	refused := errors.New("dial tcp 10.0.0.7:3306: connection refused")
+	for _, test := range []struct {
+		name  string
+		err   error
+		code  uint16
+		state string
+		want  string
+	}{
+		{"queue full", pool.ErrQueueFull, 1040, "08004", "request queue is full"},
+		{"queue timeout", fmt.Errorf("%w: %w", pool.ErrWaitTimeout, context.DeadlineExceeded), 1040, "08004", "Too many connections"},
+		{"database down", &unavailableError{cause: refused}, 1053, "08S01", "Lost connection"},
+		{"database full", &unavailableError{cause: &wire.ServerError{Code: 1040, State: "08004"}}, 1040, "08004", "Too many connections"},
+		{"database login", &unavailableError{cause: &wire.ServerError{Code: 1045, State: "28000", Message: "secret@internal"}}, 1053, "08S01", "Lost connection"},
+		{"response lost", fmt.Errorf("%w: %w", errResponseLost, refused), 1053, "08S01", "outcome is unknown"},
+		{"time limit", errTimeLimit, 3024, "HY000", "time limit"},
+		{"server error", &wire.ServerError{Code: 1146, State: "42S02", Message: "no table"}, 1146, "42S02", "no table"},
+	} {
+		code, state, message := clientError(test.err)
+		if code != test.code || state != test.state || !strings.Contains(message, test.want) {
+			t.Errorf("%s: %d %s %q", test.name, code, state, message)
 		}
-		result <- acquireErr
-	}()
-
-	deadline := time.Now().Add(time.Second)
-	for service.waiting.Load() != 1 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if service.waiting.Load() != 1 || service.queuedBytes.Load() != 4 {
-		t.Fatalf("waiting=%d queued_bytes=%d", service.waiting.Load(), service.queuedBytes.Load())
-	}
-	if _, err := service.acquire(context.Background(), 1); !errors.Is(err, errQueueFull) {
-		t.Fatalf("second queued request error = %v", err)
-	}
-
-	firstRelease()
-	if err := <-result; err != nil {
-		t.Fatalf("queued request was not admitted: %v", err)
-	}
-	if service.waiting.Load() != 0 || service.queuedBytes.Load() != 0 {
-		t.Fatalf("queue leaked: waiting=%d bytes=%d", service.waiting.Load(), service.queuedBytes.Load())
-	}
-}
-
-func TestAcquireRejectsQueuedByteOverflow(t *testing.T) {
-	cfg := config.Default()
-	cfg.Limits.MaxUpstreamConnections = 1
-	cfg.Limits.MaxQueuedRequests = 2
-	cfg.Limits.MaxQueuedBytes = 3
-	service := &Service{
-		cfg:       cfg,
-		admission: make(chan struct{}, 1),
-		queue:     make(chan struct{}, 2),
-	}
-	service.admission <- struct{}{}
-	if _, err := service.acquire(context.Background(), 4); !errors.Is(err, errQueueFull) {
-		t.Fatalf("oversized queued request error = %v", err)
-	}
-}
-
-func TestMySQLColumnTypeMapping(t *testing.T) {
-	tests := map[string]byte{
-		"BIGINT UNSIGNED": protocol.ColumnTypeLongLong,
-		"UNSIGNED BIGINT": protocol.ColumnTypeLongLong,
-		"DECIMAL":         protocol.ColumnTypeNewDecimal,
-		"DATETIME":        protocol.ColumnTypeDateTime,
-		"VARBINARY":       protocol.ColumnTypeBlob,
-		"LONGTEXT":        protocol.ColumnTypeBlob,
-		"JSON":            protocol.ColumnTypeJSON,
-		"unknown":         protocol.ColumnTypeVarString,
-	}
-	for input, want := range tests {
-		if got := mysqlColumnType(input); got != want {
-			t.Errorf("mysqlColumnType(%q)=%d want %d", input, got, want)
+		if strings.Contains(message, "10.0.0.7") || strings.Contains(message, "secret") {
+			t.Errorf("%s: message reveals internals: %q", test.name, message)
 		}
 	}
 }
 
-func TestTextValue(t *testing.T) {
-	if value, null := textValue(nil, "VARCHAR"); !null || value != nil {
-		t.Fatalf("nil encoded as value=%q null=%v", value, null)
+// tags: session_settings
+func TestProfileKeepsTheLastValueAndKnowsWhatItReplaces(t *testing.T) {
+	names := namesSetting(collation{charset: "utf8mb4", name: "utf8mb4_bin"})
+	login := newProfile([]sqlscan.Setting{names, databaseSetting("a`b")})
+	strict := sqlscan.Setting{Key: "sql_mode", SQL: "SESSION sql_mode='ANSI'"}
+	changed := login.with([]sqlscan.Setting{strict, {Key: "autocommit", SQL: "autocommit=0"}})
+	if changed.autocommit() || !login.autocommit() {
+		t.Fatal("autocommit is not tracked")
 	}
-	input := []byte("hello")
-	value, null := textValue(input, "BLOB")
-	if null || string(value) != "hello" {
-		t.Fatalf("bytes encoded as value=%q null=%v", value, null)
+	if got := strings.Join(changed.statements(), "; "); got != "SET NAMES utf8mb4 COLLATE utf8mb4_bin, SESSION sql_mode='ANSI', autocommit=0; USE `a``b`" {
+		t.Fatalf("statements = %s", got)
 	}
-	input[0] = 'x'
-	if string(value) != "hello" {
-		t.Fatal("byte value aliases driver storage")
+	if login.overwrites(changed.entries) || !changed.overwrites(login.entries) {
+		t.Fatal("a profile without sql_mode cannot replace one that sets it")
 	}
-	date := time.Date(2026, time.July, 19, 13, 14, 15, 0, time.UTC)
-	value, null = textValue(date, "DATE")
-	if null || string(value) != "2026-07-19" {
-		t.Fatalf("date encoded as %q null=%v", value, null)
+	if back := changed.with([]sqlscan.Setting{{Key: "autocommit", SQL: "autocommit=1"}}); !back.autocommit() || back.key == changed.key {
+		t.Fatalf("autocommit=1 left %q", back.key)
 	}
-}
-
-func TestMySQLErrorMapsGatewayFailures(t *testing.T) {
-	code, state, message := mysqlError(errQueueFull)
-	if code != 1040 || state != "08004" || message != errQueueFull.Error() {
-		t.Fatalf("queue error mapped as code=%d state=%q message=%q", code, state, message)
-	}
-	code, state, _ = mysqlError(context.DeadlineExceeded)
-	if code != 3024 || state != "HY000" {
-		t.Fatalf("deadline mapped as code=%d state=%q", code, state)
+	results := login.with([]sqlscan.Setting{{Key: "character_set_results", SQL: "SESSION character_set_results=NULL"}})
+	if again := results.with([]sqlscan.Setting{names}); len(again.entries) != 2 {
+		t.Fatalf("SET NAMES kept an older charset setting: %q", again.key)
 	}
 }
 
+// tags: prepared_statements
+func TestExecuteCarriesParameterTypesToEveryConnection(t *testing.T) {
+	statement := &clientStatement{parameters: 1}
+	header := []byte{protocol.CommandStmtExecute, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0}
+	first := append(append([]byte(nil), header...), 1, 8, 0, 42)
+	complete, ok := statement.normalize(first)
+	if !ok || complete[statementIDEnd] != 0 {
+		t.Fatalf("cursor flag was kept: %v", complete)
+	}
+	second, ok := statement.normalize(append(append([]byte(nil), header...), 0, 43))
+	if !ok || !bytes.Equal(second[len(header):], []byte{1, 8, 0, 43}) {
+		t.Fatalf("second execute = %v", second)
+	}
+	if _, ok := (&clientStatement{parameters: 1}).normalize(append(append([]byte(nil), header...), 0, 43)); ok {
+		t.Fatal("execute without known types was accepted")
+	}
+	if _, ok := statement.normalize(header[:10]); ok {
+		t.Fatal("truncated execute was accepted")
+	}
+}
+
+// tags: prepared_statements
+// tags: prepared_statements
+func TestLongDataOfAllStatementsSharesOneLimit(t *testing.T) {
+	first, second := &clientStatement{id: 1, query: "a"}, &clientStatement{id: 2, query: "b"}
+	s := &session{statements: map[uint32]*clientStatement{1: first, 2: second}, statementBytes: 2}
+	piece := func(id uint32, size int) []byte {
+		payload := make([]byte, longDataHeaderBytes+size)
+		binary.LittleEndian.PutUint32(payload[1:], id)
+		return payload
+	}
+	const pieces, size = 40, 1 << 20
+	for index := 0; index < pieces; index++ {
+		s.keepLongData(piece(1, size))
+	}
+	if first.overflow || len(first.longData) != pieces {
+		t.Fatalf("first statement: overflow=%t pieces=%d", first.overflow, len(first.longData))
+	}
+	for index := 0; index < pieces; index++ {
+		s.keepLongData(piece(2, size))
+	}
+	if !second.overflow || second.longData != nil || first.overflow || s.statementBytes > maxClientStatementBytes {
+		t.Fatalf("second statement: overflow=%t pieces=%d bytes=%d", second.overflow, len(second.longData), s.statementBytes)
+	}
+	for index := 0; index < maxClientStatementBytes/longPieceOverhead; index++ {
+		s.keepLongData(piece(1, 0)) // empty pieces use memory too
+	}
+	if !first.overflow {
+		t.Fatalf("empty pieces are not counted: %d kept", len(first.longData))
+	}
+	for id := uint32(1); id <= 2; id++ {
+		s.closeStatement(piece(id, 0)[1:])
+	}
+	if s.statementBytes != 0 || len(s.statements) != 0 {
+		t.Fatalf("after closing: bytes=%d statements=%d", s.statementBytes, len(s.statements))
+	}
+}
+
+// tags: prepared_statements
+func TestStatementIDsAreNotReusedAfterWrapAround(t *testing.T) {
+	s := &session{statementID: latestStatementID - 2, statements: map[uint32]*clientStatement{1: {}, 2: {}}}
+	for _, want := range []uint32{latestStatementID - 1, 3, 4} {
+		if got := s.nextStatementID(); got != want {
+			t.Fatalf("id = %d, want %d", got, want)
+		}
+	}
+}
+
+// tags: prepared_statements
+func TestPreparedCacheClosesOldestAndReplaced(t *testing.T) {
+	var cache preparedCache
+	for id := uint32(0); id < maxConnectionStatements; id++ {
+		if stale := cache.add(fmt.Sprint(id), id); stale != nil {
+			t.Fatalf("closed %v early", stale)
+		}
+	}
+	cache.get("0")
+	if stale := cache.add("new", 900); len(stale) != 1 || stale[0] != 1 {
+		t.Fatalf("evicted %v, want the least recently used", stale)
+	}
+	if stale := cache.add("new", 901); len(stale) != 1 || stale[0] != 900 {
+		t.Fatalf("replaced %v", stale)
+	}
+	cache.forgetAll()
+	if _, ok := cache.get("new"); ok {
+		t.Fatal("statement survived a reset")
+	}
+}
+
+// tags: gateway_login, auth
 func TestAuthenticationLimiterLocksExpiresAndClears(t *testing.T) {
 	now := time.Date(2026, time.July, 19, 0, 0, 0, 0, time.UTC)
 	limiter := newAuthLimiter()
@@ -147,10 +184,11 @@ func TestAuthenticationLimiterLocksExpiresAndClears(t *testing.T) {
 	}
 }
 
+// tags: gateway_session
 func TestPinAndRejectionReasonsExposeOnlyStableCategories(t *testing.T) {
-	service := &Service{rejectionReasons: make(map[string]uint64), pinReasons: make(map[string]uint64)}
-	service.recordPin("transaction")
-	service.recordPin("prepared_statement")
+	service := &Service{rejectionReasons: make(map[string]uint64), pinReasons: make(map[string]uint64), heldNow: make(map[string]uint64)}
+	service.recordHold("", "transaction")
+	service.recordHold("", "prepared_statement")
 	service.recordRejection("temporary_object")
 	snapshot := service.reasonSnapshot(service.pinReasons)
 	if snapshot["transaction"] != 1 || snapshot["prepared_statement"] != 1 {
@@ -160,19 +198,9 @@ func TestPinAndRejectionReasonsExposeOnlyStableCategories(t *testing.T) {
 	if service.pinReasons["transaction"] != 1 {
 		t.Fatal("reason snapshot aliases mutable metrics")
 	}
-	for input, want := range map[string]string{
-		"multiple statements are not enabled":              "multi_statement",
-		"temporary objects are unsafe for a shared pool":   "temporary_object",
-		"user variables are unsafe for a shared pool":      "user_variable",
-		"session-changing SET is unsafe for a shared pool": "session_setting",
-		"statement type is not supported in pooled mode":   "unsupported_statement",
-	} {
-		if got := rejectionReason(input); got != want {
-			t.Fatalf("rejectionReason(%q)=%q want %q", input, got, want)
-		}
-	}
 }
 
+// tags: gateway_login, auth
 func TestAuthenticationLimiterBoundsSourceInventory(t *testing.T) {
 	limiter := newAuthLimiter()
 	limiter.maxEntries = 2
@@ -184,22 +212,19 @@ func TestAuthenticationLimiterBoundsSourceInventory(t *testing.T) {
 	}
 }
 
-func TestPermissionIdentitySeparatesFuturePools(t *testing.T) {
-	base := config.Default()
-	base.Server.MySQLMode = "pooled"
-	first := newPermissionIdentity(base)
-	mutations := []func(*config.Config){
-		func(cfg *config.Config) { cfg.Server.MySQLClientUser = "another-client" },
-		func(cfg *config.Config) { cfg.Upstream.User = "another-upstream" },
-		func(cfg *config.Config) { cfg.Upstream.Database = "another_database" },
-		func(cfg *config.Config) { cfg.Upstream.TLSMode = "verify-full" },
-		func(cfg *config.Config) { cfg.Server.MySQLTLSMode = "required" },
+// One misconfigured program must not lock out the others on its host.
+// tags: gateway_login, auth
+func TestAuthenticationLimiterSparesHostsWithAWorkingLogin(t *testing.T) {
+	limiter := newAuthLimiter()
+	limiter.success("192.0.2.1:1")
+	for range 3 * limiter.maxFailures {
+		limiter.failure("192.0.2.1:2")
+		limiter.failure("192.0.2.9:2")
 	}
-	for index, mutate := range mutations {
-		changed := base
-		mutate(&changed)
-		if first == newPermissionIdentity(changed) {
-			t.Fatalf("mutation %d did not change permission identity", index)
-		}
+	if !limiter.allowed("192.0.2.1:3") {
+		t.Fatal("host with a working login was locked out")
+	}
+	if limiter.allowed("192.0.2.9:3") {
+		t.Fatal("host without a working login was not locked out")
 	}
 }

@@ -25,21 +25,35 @@ Sources:
 
 Patch targets are refreshed before each release candidate. A new patch is not supported until its matrix cell passes.
 
-## First client matrix to prove
+## Current evidence
 
-- Go MySQL driver.
-- One Java/JDBC driver.
-- One Node.js driver.
-- One Python driver.
-- One PHP driver.
+Every combination below was run directly and through the pooled listener, and gave the same results. "Features" are inserts with generated ids, all column types, nulls, transactions and rollback, duplicate-key errors, session settings, stored procedures with several results, prepared statements, cursors, unbuffered reads, warnings, pings, `change_user` and persistent connections, as far as the driver has them. TLS from client to accelerator is tested with the Go driver.
 
-Exact driver versions are frozen in V0.0.2 after handshake fixtures exist.
+| Client | Version | MySQL 8.4 | MariaDB 11.7.2 |
+|---|---|---|---|
+| PHP PDO and mysqli (mysqlnd), as used by Laravel and WordPress | PHP 8.4.16 | Pass | Pass |
+| Node.js `mysql2` | 3.27.0 | Pass | Pass |
+| Node.js `mariadb` | 3.5.6 | Pass | Pass |
+| Node.js `mysql` | 2.18.1 | Pass; it cannot log in to MySQL 8.4 directly | Pass |
+| Python `PyMySQL` | 1.2.4 | Pass | Pass |
+| Python `mysql-connector-python`, pure and C | 26.10.0 | Pass | Pass |
 
-## Current experimental evidence
+These runs were made by hand on 2026-12-30 on Windows. Java has not been tested.
 
-The competition build has locally proven Go-driver lanes on Oracle MySQL 8.4.10 and MariaDB 11.7.2 using `github.com/go-sql-driver/mysql` v1.9.3. The transparent path passes native-driver differential checks for multi-results, datatype values, errors, a 4 MiB row, affected rows, and insert IDs. The pooled path passes a repeated seed-21188 direct-versus-accelerated corpus covering metadata, exact cell bytes, text, Unicode, decimal, temporal, JSON, blob, null, signed/unsigned boundaries, warnings, errors, semantic session status, transaction results, 48 MiB streaming, and 64-client fan-in. Reproducible raw reports record 64 direct connections versus 8 accelerated connections with zero errors on both servers. The same corpus now runs in the two-server GitHub Actions compatibility lane and retains its log.
+The Go integration tests use `go-sql-driver/mysql` 1.9.3 and a raw protocol client. They compare responses byte for byte, move prepared statements between connections, kill connections, and stop the database. They pass on MySQL 8.0 and 8.4 and on MariaDB 10.11 and 11.7. CI runs them on MySQL 8.0 and 8.4 and on MariaDB 10.11 and 11.4.
 
-These lanes remain `experimental`, not `supported`, because the full driver/version matrix, prepared cursors, cancellation, reconnect storms, multi-identity authorization, and long-duration workload gates have not passed. The Go driver now passes binary prepared inserts, queries, signed/null/decimal/Unicode/temporal/blob values, 5 MiB long data, and prepared work inside a rollback transaction on both server families. Pooled client TLS, credential separation, downgrade refusal, and certificate rotation also have Go-driver coverage. Transparent mode remains the byte-preserving one-client/one-upstream compatibility fallback.
+On 2026-12-30 the soak test ran for 8 minutes on MySQL 8.4 and on MariaDB 11.7: 1.3 million checked steps with 6,639 killed connections, no wrong answer, no partial transaction, and no growth in memory or goroutines.
+
+### Applications
+
+On 2026-12-30 two existing applications ran in Docker, each once directly and once through the accelerator on the same database:
+
+| Application | Database | Result through the accelerator |
+|---|---|---|
+| WordPress on PHP 8.2 (official image, theme test data) | MySQL 8.4 | Installation, import, login, publishing, uploads, comments, users and search work. The 91 compared pages are the same as with a direct connection, apart from one that shows how many seconds ago it was published. |
+| BookStack on Laravel, PHP 8.5; sessions, cache and queue in the database | MariaDB 11.8 | All migrations, login, books, pages, comments, users and search work. 157 of 161 compared pages are the same. The other 4 list search results of equal rank, whose order also changes between two direct requests. |
+
+Not tested yet: MySQL 9.x, managed services such as RDS or Aurora, and Galera clusters. Expect them to work, and test your application before relying on it.
 
 ## Operating-system matrix
 

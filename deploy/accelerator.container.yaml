@@ -32,9 +32,12 @@ upstream:
 
 limits:
   max_logical_connections: 10000
-  max_upstream_connections: 200
+  max_upstream_connections: 50
   max_queued_requests: 5000
   max_queued_bytes: 67108864
+  queue_timeout: 10s
+  statement_timeout: 0s
+  client_idle_timeout: 8h
 
 logging:
   level: info

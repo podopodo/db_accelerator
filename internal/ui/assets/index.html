@@ -1,448 +1,228 @@
 <!doctype html>
-<html lang="en" data-theme="light">
+<html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark light">
-  <meta name="description" content="Local operations console for Database Accelerator">
-  <title>Database Accelerator — Operations Console</title>
-  <link rel="icon" href="/assets/brand/logo-mark.svg?v=1" type="image/svg+xml">
-  <link rel="stylesheet" href="/assets/app.css?v=7">
-  <script src="/assets/app.js?v=7" defer></script>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Database Accelerator</title>
+  <link rel="icon" href="/assets/brand/logo-mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/app.css?v=10">
+  <script src="/assets/app.js?v=10" defer></script>
 </head>
 <body>
-  <a class="skip-link" href="#main-content">Skip to operations</a>
+  <svg class="sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-overview" viewBox="0 0 20 20"><path d="M3 15h3V8H3zM8.5 15h3V4h-3zM14 15h3v-5h-3z"/></symbol>
+    <symbol id="i-statements" viewBox="0 0 20 20"><path d="M3 5h14M3 10h9M3 15h12"/></symbol>
+    <symbol id="i-clients" viewBox="0 0 20 20"><path d="M3 4.5h6v4H3zM3 12h6v4H3zM9 6.5h3.5v7H9M12.5 10H17"/></symbol>
+    <symbol id="i-events" viewBox="0 0 20 20"><path d="M10 5.5V10l3 2M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0z"/></symbol>
+    <symbol id="i-setup" viewBox="0 0 20 20"><path d="M3 6h8M15 6h2M3 14h2M9 14h8M11 4v4M7 12v4"/></symbol>
+    <symbol id="i-ok" viewBox="0 0 20 20"><path d="M4.5 10.5l3.5 3.5 7.5-8"/></symbol>
+    <symbol id="i-warning" viewBox="0 0 20 20"><path d="M10 3.5l7.5 13h-15zM10 8.5v3.5M10 14.2v.3"/></symbol>
+    <symbol id="i-critical" viewBox="0 0 20 20"><path d="M7 3h6l4 4v6l-4 4H7l-4-4V7zM10 6.5v4.5M10 13.5v.3"/></symbol>
+    <symbol id="i-info" viewBox="0 0 20 20"><path d="M10 9.5V14M10 6.2v.3M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 20 20"><path d="M13 13l4 4M14.5 9a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0z"/></symbol>
+    <symbol id="i-theme" viewBox="0 0 20 20"><path d="M10 3v14M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0zM12.5 6.5h2M12.5 10H17M12.5 13.5h2"/></symbol>
+    <symbol id="i-leave" viewBox="0 0 20 20"><path d="M8 4H4v12h4M8 10h9M14 7l3 3-3 3"/></symbol>
+  </svg>
 
-  <section class="auth-gate" id="auth-gate" aria-labelledby="auth-title" aria-describedby="auth-description">
-    <div class="auth-frame">
-      <div class="auth-context" aria-hidden="true">
-        <div class="auth-brand"><img src="/assets/brand/logo-mark.svg?v=1" alt=""><strong>Database<br>Accelerator</strong></div>
-        <div class="auth-statement">
-          <p>CONTROL PLANE / LOCAL</p>
-          <strong>Operational truth stays behind one deliberate gate.</strong>
-          <span>Credentials, connection pressure, and database health remain visible only to the operator holding the configured admin token.</span>
-        </div>
-        <dl>
-          <div><dt>Scope</dt><dd>Single upstream</dd></div>
-          <div><dt>Session</dt><dd>8 hour maximum</dd></div>
-          <div><dt>Storage</dt><dd>HTTP-only cookie</dd></div>
-        </dl>
-      </div>
-      <div class="auth-panel">
-        <div class="auth-loading" id="auth-loading">
-          <span class="auth-pulse" aria-hidden="true"></span>
-          <p>Checking operator session</p>
-        </div>
-        <form id="auth-form" hidden>
-          <p class="kicker">Operator access</p>
-          <h1 id="auth-title">Unlock console</h1>
-          <p id="auth-description">Enter the token referenced by <code>server.admin_token_env</code>. The token stays in this request and is never stored by the browser.</p>
-          <label for="admin-token">Admin token</label>
-          <div class="auth-input-row">
-            <input id="admin-token" name="token" type="password" autocomplete="current-password" spellcheck="false" required>
-            <button type="submit" id="auth-submit">Continue</button>
-          </div>
-          <p class="auth-error" id="auth-error" role="alert" hidden></p>
-          <div class="auth-footnote"><span>LOCAL SESSION</span><span>RATE LIMITED</span><span>NO TOKEN STORAGE</span></div>
-        </form>
-      </div>
-    </div>
-  </section>
+  <main class="login" id="login" hidden>
+    <form id="login-form">
+      <img src="/assets/brand/logo-mark.svg" alt="" width="48" height="48">
+      <h1>Database Accelerator</h1>
+      <label for="login-token">Admin token</label>
+      <input id="login-token" type="password" autocomplete="current-password" spellcheck="false" required aria-describedby="login-hint login-error">
+      <p class="field-error" id="login-error" role="alert"></p>
+      <button class="button button-main" id="login-submit" type="submit">Sign in</button>
+      <p class="hint" id="login-hint">The token is the value of the environment variable named by <code>server.admin_token_env</code> on the server.</p>
+    </form>
+  </main>
 
-  <div class="app-shell">
-    <aside class="rail" aria-label="Primary navigation">
-      <div class="brand-lockup">
-        <img class="brand-logo" src="/assets/brand/logo-mark.svg?v=1" alt="">
-        <div class="brand-copy">
-          <strong>Database</strong>
-          <span>Accelerator</span>
-        </div>
-      </div>
+  <div class="app" id="app" hidden>
+    <a class="skip" href="#content">Skip to content</a>
+    <nav class="rail" aria-label="Main">
+      <a class="brand" href="#overview"><img src="/assets/brand/logo-mark.svg" alt="" width="32" height="32"><span>Database<br>Accelerator</span></a>
+      <a class="nav" href="#overview" data-nav="overview"><svg aria-hidden="true"><use href="#i-overview"/></svg>Overview</a>
+      <a class="nav" href="#statements" data-nav="statements"><svg aria-hidden="true"><use href="#i-statements"/></svg>Statements</a>
+      <a class="nav" href="#clients" data-nav="clients"><svg aria-hidden="true"><use href="#i-clients"/></svg>Clients</a>
+      <a class="nav" href="#events" data-nav="events"><svg aria-hidden="true"><use href="#i-events"/></svg>Events</a>
+      <a class="nav" href="#setup" data-nav="setup"><svg aria-hidden="true"><use href="#i-setup"/></svg>Setup</a>
+      <p class="version" id="version"></p>
+    </nav>
 
-      <div class="rail-runtime" aria-label="Runtime status">
-        <span class="signal signal-checking" id="rail-signal" aria-hidden="true"></span>
-        <span><strong id="rail-state">Checking</strong><small>local runtime</small></span>
-      </div>
-
-      <nav class="rail-nav" aria-label="Operations views">
-        <p class="nav-label">Runtime</p>
-        <button class="nav-item is-active" type="button" data-route="overview" aria-current="page">
-          <span class="nav-glyph" aria-hidden="true">01</span><span>Overview</span>
-        </button>
-        <button class="nav-item" type="button" data-route="performance">
-          <span class="nav-glyph" aria-hidden="true">02</span><span>Performance</span>
-        </button>
-        <button class="nav-item" type="button" data-route="connections">
-          <span class="nav-glyph" aria-hidden="true">03</span><span>Connections</span>
-        </button>
-        <button class="nav-item" type="button" data-route="database">
-          <span class="nav-glyph" aria-hidden="true">04</span><span>Database</span>
-        </button>
-        <button class="nav-item" type="button" data-route="diagnostics">
-          <span class="nav-glyph" aria-hidden="true">05</span><span>Diagnostics</span>
-        </button>
-      </nav>
-
-      <div class="rail-scope">
-        <span class="scope-label">Scope</span>
-        <strong>Single upstream</strong>
-        <code id="rail-upstream">127.0.0.1:3307</code>
-      </div>
-
-      <footer class="rail-footer">
-        <span id="build-short">v—</span>
-        <span class="experimental-tag">Experimental</span>
-      </footer>
-    </aside>
-
-    <div class="workspace">
-      <header class="command-bar">
-        <div class="command-context">
-          <button class="mobile-menu" id="mobile-menu" type="button" aria-label="Show navigation" aria-expanded="false">Menu</button>
-          <span>Local</span><i aria-hidden="true">/</i><strong id="route-title">Overview</strong>
-        </div>
-
-        <div class="global-health" aria-live="polite">
-          <span class="signal signal-checking" id="health-signal" aria-hidden="true"></span>
-          <span><strong id="health-label">Checking runtime</strong><small id="health-detail">Waiting for first database probe</small></span>
-        </div>
-
-        <div class="command-actions">
-          <span class="last-update"><span id="observed-age">—</span><small>last sample</small></span>
-          <button class="icon-button" id="refresh-button" type="button" aria-label="Refresh metrics now">Refresh</button>
-          <button class="icon-button" id="theme-toggle" type="button" aria-label="Switch color theme">Light</button>
-          <button class="icon-button" id="sign-out" type="button" hidden>Sign out</button>
+    <div class="page">
+      <header class="bar">
+        <a class="health" id="health" href="#overview" data-level="unknown"><svg aria-hidden="true"><use id="health-icon" href="#i-info"/></svg><span id="health-text">Connecting</span></a>
+        <div class="bar-tools">
+          <button class="tool tool-search" id="open-palette" type="button"><svg aria-hidden="true"><use href="#i-search"/></svg><span>Go to</span><kbd id="palette-key">Ctrl K</kbd></button>
+          <button class="tool" id="theme" type="button" aria-label="Switch between light and dark"><svg aria-hidden="true"><use href="#i-theme"/></svg></button>
+          <button class="tool" id="sign-out" type="button" aria-label="Sign out" hidden><svg aria-hidden="true"><use href="#i-leave"/></svg></button>
         </div>
       </header>
+      <p class="stale" id="stale" role="alert" hidden></p>
 
-      <main id="main-content" tabindex="-1">
-        <div class="offline-banner" id="offline-banner" role="alert" hidden>
-          <strong>Live feed interrupted</strong>
-          <span>Last good values remain visible. Retrying every two seconds.</span>
-        </div>
+      <main id="content" tabindex="-1">
+        <section class="view" data-view="overview" aria-labelledby="finding">
+          <header class="verdict" id="verdict" data-level="unknown">
+            <h1 id="finding">Waiting for the first measurement</h1>
+            <p id="action"></p>
+            <a class="more" id="culprits" href="#clients?state=holding" hidden>Show who holds connections</a>
+          </header>
 
-        <section class="view is-active" data-view="overview" aria-labelledby="overview-title">
-          <header class="view-header">
+          <section class="map" aria-labelledby="map-title">
+            <h2 id="map-title">Connection Pressure Map</h2>
+            <div class="map-flow">
+              <p class="map-end"><strong id="map-clients">0</strong><span id="map-clients-word">clients</span><span class="map-detail" id="map-waiting"></span></p>
+              <div class="map-pool">
+                <div class="lanes" id="lanes" role="img"></div>
+                <ul class="legend" id="lanes-legend"></ul>
+              </div>
+              <p class="map-end map-database"><strong id="map-database">Database</strong><span id="map-version"></span><span class="map-detail" id="map-answer"></span></p>
+            </div>
+          </section>
+
+          <section class="traffic" id="traffic" aria-labelledby="traffic-title">
+            <div class="section-head">
+              <h2 id="traffic-title">Traffic</h2>
+              <fieldset class="choice" id="window">
+                <legend class="visually-hidden">Time range</legend>
+                <label><input type="radio" name="window" value="5m" checked><span>5 min</span></label>
+                <label><input type="radio" name="window" value="15m"><span>15 min</span></label>
+                <label><input type="radio" name="window" value="1h"><span>1 hour</span></label>
+              </fieldset>
+            </div>
+            <div class="charts" id="charts"></div>
+            <details class="numbers" id="numbers">
+              <summary>Show the numbers</summary>
+              <div class="scroll" tabindex="0" role="region" aria-label="Traffic numbers"><table class="table table-numbers"><thead id="numbers-head"></thead><tbody id="numbers-body"></tbody></table></div>
+            </details>
+          </section>
+          <p class="note" id="traffic-off" hidden>Statements are measured only in pooled mode. Set <code>server.mysql_mode: pooled</code> to share database connections and see traffic here.</p>
+
+          <div class="pair" id="overview-lists">
+            <section aria-labelledby="top-title">
+              <div class="section-head"><h2 id="top-title">Where the time goes</h2><a href="#statements">All statements</a></div>
+              <ol class="top" id="top"></ol>
+            </section>
+            <section aria-labelledby="recent-title">
+              <div class="section-head"><h2 id="recent-title">Latest events</h2><a href="#events">All events</a></div>
+              <ol class="events events-short" id="recent"></ol>
+            </section>
+          </div>
+        </section>
+
+        <section class="view" data-view="statements" aria-labelledby="statements-title" hidden>
+          <header class="view-head">
+            <h1 id="statements-title">Statements</h1>
+            <p id="statements-since"></p>
+            <input class="search" id="statements-filter" type="search" placeholder="Filter by SQL" aria-label="Filter statements by SQL">
+          </header>
+          <table class="table table-statements">
+            <thead id="statements-head"></thead>
+            <tbody id="statements-body"></tbody>
+          </table>
+          <p class="empty" id="statements-empty" hidden></p>
+        </section>
+
+        <section class="view" data-view="clients" aria-labelledby="clients-title" hidden>
+          <header class="view-head">
+            <h1 id="clients-title">Clients</h1>
+            <p id="clients-count"></p>
+            <input class="search" id="clients-filter" type="search" placeholder="Filter by address, program, schema or SQL" aria-label="Filter clients">
+          </header>
+          <div class="chips" id="clients-states" role="group" aria-label="Client state"></div>
+          <table class="table table-clients">
+            <thead><tr><th scope="col">Client</th><th scope="col">State</th><th scope="col">Schema</th><th scope="col">Statement</th><th scope="col" class="num">Run</th><th scope="col"><span class="visually-hidden">Action</span></th></tr></thead>
+            <tbody id="clients-body"></tbody>
+          </table>
+          <p class="empty" id="clients-empty" hidden></p>
+          <button class="button" id="clients-more" type="button" hidden></button>
+        </section>
+
+        <section class="view" data-view="events" aria-labelledby="events-title" hidden>
+          <header class="view-head">
+            <h1 id="events-title">Events</h1>
+            <p>The latest 200 since the accelerator started.</p>
+          </header>
+          <div class="chips" id="events-levels" role="group" aria-label="Event level"></div>
+          <ol class="events" id="events-list"></ol>
+          <p class="empty" id="events-empty" hidden></p>
+        </section>
+
+        <section class="view" data-view="setup" aria-labelledby="setup-title" hidden>
+          <header class="view-head"><h1 id="setup-title">Setup</h1></header>
+
+          <section class="setup-part" aria-labelledby="connect-title">
+            <div class="setup-text">
+              <h2 id="connect-title">Connect an application</h2>
+              <p>Replace the database address in your application. SQL and drivers stay the same.</p>
+            </div>
             <div>
-              <p class="kicker">Live operations</p>
-              <h1 id="overview-title">Overview</h1>
-              <p class="view-description">One screen for connection pressure, upstream safety, and the next safe action.</p>
-            </div>
-            <div class="endpoint-control">
-              <span>Application endpoint</span>
-              <button id="copy-endpoint" type="button"><code id="relay-address">127.0.0.1:13307</code><span>Copy</span></button>
-            </div>
-          </header>
-
-          <div class="overview-layout">
-            <section class="pressure-console" aria-labelledby="pressure-title">
-              <header class="section-bar">
-                <div>
-                  <p class="section-index">01 / Connection path</p>
-                  <h2 id="pressure-title">Connection Pressure Map</h2>
-                </div>
-                <span class="mode-chip" id="relay-mode">transparent 1:1</span>
-              </header>
-
-              <div class="topology" role="img" aria-describedby="pressure-summary">
-                <div class="topology-node node-clients">
-                  <span class="node-code">CLIENT</span>
-                  <strong id="logical-clients">0</strong>
-                  <small>connected now</small>
-                </div>
-                <div class="topology-link"><span></span><small>admit</small></div>
-                <div class="topology-node node-gateway">
-                  <span class="node-code" id="gateway-node-code">RELAY</span>
-                  <strong id="active-pool">0</strong>
-                  <small id="gateway-node-detail">direct links</small>
-                </div>
-                <div class="topology-link"><span></span><small id="gateway-link-action">forward</small></div>
-                <div class="topology-node node-database">
-                  <span class="node-code">UPSTREAM</span>
-                  <strong id="database-links">0</strong>
-                  <small>database links</small>
-                </div>
-              </div>
-
-              <p class="sr-only" id="pressure-summary">No pressure sample yet.</p>
-
-              <div class="capacity-line">
-                <div class="capacity-copy">
-                  <span>Upstream connection budget</span>
-                  <strong><b id="pressure-percent">0.0%</b> used</strong>
-                </div>
-                <div class="capacity-track" role="progressbar" id="pressure-progress" aria-label="Upstream connection budget used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-                  <span id="capacity-fill"></span><i aria-hidden="true"></i>
-                </div>
-                <div class="capacity-scale"><span>0</span><span>guard at 90%</span><span id="safe-limit">200</span></div>
-              </div>
-
-              <div class="trend-block">
-                <div class="trend-heading">
-                  <div><span>Pressure history</span><small>live samples retained in this browser</small></div>
-                  <div class="trend-legend"><span><i class="legend-pressure"></i>budget used</span><span><i class="legend-links"></i>active links</span></div>
-                </div>
-                <canvas id="pressure-chart" height="132" aria-label="Recent pressure and active database links"></canvas>
-                <div class="trend-scale"><span>oldest</span><span id="sample-count">0 samples</span><span>now</span></div>
-              </div>
-            </section>
-
-            <aside class="decision-panel" aria-labelledby="decision-title">
-              <div class="decision-status">
-                <span class="decision-code">SAFE ACTION</span>
-                <span class="decision-severity is-ok" id="decision-severity">Observe</span>
-              </div>
-              <h2 id="decision-title">No action required.</h2>
-              <p id="safe-action">Waiting for a live runtime sample.</p>
-              <dl class="decision-facts">
-                <div><dt>Waiting</dt><dd id="waiting-work">0</dd></div>
-                <div><dt>Rejected</dt><dd id="rejected-total">0</dd></div>
-                <div><dt id="gateway-error-label">Relay errors</dt><dd id="relay-errors">0</dd></div>
-                <div><dt>Probe latency</dt><dd id="upstream-latency">—</dd></div>
-              </dl>
-              <div class="truth-note">
-                <span>Capability boundary</span>
-                <p id="acceleration-reason">This build reports direct relay traffic. Pooling and caching are locked.</p>
-              </div>
-            </aside>
-          </div>
-
-          <section class="telemetry-strip" aria-label="Relay telemetry">
-            <div><span>Accepted</span><strong id="accepted-total">0</strong><small>connections since start</small></div>
-            <div><span>Active now</span><strong id="active-now">0</strong><small>physical links</small></div>
-            <div><span>Client → DB</span><strong id="bytes-up">0 B</strong><small>wire bytes</small></div>
-            <div><span>DB → client</span><strong id="bytes-down">0 B</strong><small>wire bytes</small></div>
-            <div><span>Dial failures</span><strong id="dial-errors">0</strong><small>since start</small></div>
-            <div><span>Uptime</span><strong id="uptime">0s</strong><small>current process</small></div>
-          </section>
-
-          <div class="lower-grid">
-            <section class="activity-panel" aria-labelledby="activity-title">
-              <header class="section-bar compact">
-                <div><p class="section-index">02 / Changes</p><h2 id="activity-title">Runtime activity</h2></div>
-                <span class="source-label">local session</span>
-              </header>
-              <ol class="activity-list" id="activity-list" aria-live="polite">
-                <li class="empty-row"><span>No changes recorded yet.</span><small>Live changes appear here.</small></li>
-              </ol>
-            </section>
-
-            <section class="upstream-brief" aria-labelledby="upstream-brief-title">
-              <header class="section-bar compact">
-                <div><p class="section-index">03 / Upstream</p><h2 id="upstream-brief-title">Database brief</h2></div>
-                <span class="state-badge is-checking" id="database-state">checking</span>
-              </header>
-              <dl class="brief-grid">
-                <div class="brief-wide"><dt>Server</dt><dd id="db-server">—</dd></div>
-                <div><dt>Address</dt><dd id="db-address">—</dd></div>
-                <div><dt>Isolation</dt><dd id="db-isolation">—</dd></div>
-                <div><dt>Character set</dt><dd id="db-charset">—</dd></div>
-                <div><dt>Autocommit</dt><dd id="db-autocommit">—</dd></div>
-              </dl>
-              <button class="text-link" type="button" data-route-jump="database">Open database details <span aria-hidden="true">→</span></button>
-            </section>
-          </div>
-        </section>
-
-        <section class="view" data-view="performance" aria-labelledby="performance-title" hidden>
-          <header class="view-header">
-            <div><p class="kicker">Measured proof</p><h1 id="performance-title">Performance</h1><p class="view-description">Real comparison against the configured MariaDB. Wins and overhead stay visible together.</p></div>
-            <span class="page-state performance-confidence" id="benchmark-confidence">not measured</span>
-          </header>
-
-          <section class="benchmark-empty" id="benchmark-empty" aria-labelledby="benchmark-empty-title">
-            <span class="section-index">No local evidence yet</span>
-            <h2 id="benchmark-empty-title">Run the bounded benchmark.</h2>
-            <p>It creates an isolated temporary database, compares direct and accelerated paths, saves the evidence, then removes its test data.</p>
-            <code>accelerator benchmark --config accelerator.yaml</code>
-          </section>
-
-          <div class="benchmark-report" id="benchmark-report" hidden>
-            <section class="benchmark-hero" aria-labelledby="benchmark-hero-title">
-              <div class="benchmark-claim">
-                <p class="section-index">Measured on this database</p>
-                <strong id="benchmark-reduction">—</strong>
-                <h2 id="benchmark-hero-title">fewer database connections</h2>
-                <p id="benchmark-connection-path">— direct → — accelerated</p>
-              </div>
-              <div class="benchmark-verdict">
-                <span>Connection capacity proof</span>
-                <strong>More clients. Smaller database footprint.</strong>
-                <p>This benchmark tests connection efficiency. It does not claim faster SQL.</p>
-              </div>
-            </section>
-
-            <section class="benchmark-kpis" aria-label="Benchmark highlights">
-              <div><span>Connections saved</span><strong id="benchmark-saved">—</strong><small>physical sockets avoided</small></div>
-              <div><span>Client fan-in</span><strong id="benchmark-fanin">—</strong><small>logical clients per DB link</small></div>
-              <div><span>Clients ready</span><strong id="benchmark-ready">—</strong><small id="benchmark-ready-detail">direct versus accelerated</small></div>
-              <div><span>Errors</span><strong id="benchmark-errors">—</strong><small id="benchmark-operations">across measured operations</small></div>
-            </section>
-
-            <div class="benchmark-grid">
-              <section class="comparison-panel" aria-labelledby="comparison-title">
-                <header class="section-bar"><div><p class="section-index">Direct versus accelerator</p><h2 id="comparison-title">Measured trade-offs</h2></div><span class="source-label">lower is better except throughput</span></header>
-                <div class="comparison-row">
-                  <div class="comparison-label"><strong>Database connections</strong><small>peak physical links</small></div>
-                  <div class="comparison-bars"><div><span>Direct</span><i><b id="bar-connections-direct"></b></i><strong id="connections-direct">—</strong></div><div><span>Accelerated</span><i><b id="bar-connections-accelerated"></b></i><strong id="connections-accelerated">—</strong></div></div>
-                  <span class="comparison-outcome is-win" id="connections-outcome">—</span>
-                </div>
-                <div class="comparison-row">
-                  <div class="comparison-label"><strong>Client readiness</strong><small>all logical clients connected</small></div>
-                  <div class="comparison-bars"><div><span>Direct</span><i><b id="bar-ready-direct"></b></i><strong id="ready-direct">—</strong></div><div><span>Accelerated</span><i><b id="bar-ready-accelerated"></b></i><strong id="ready-accelerated">—</strong></div></div>
-                  <span class="comparison-outcome" id="ready-outcome">—</span>
-                </div>
-                <div class="comparison-row">
-                  <div class="comparison-label"><strong>Read throughput</strong><small>point reads per second</small></div>
-                  <div class="comparison-bars"><div><span>Direct</span><i><b id="bar-throughput-direct"></b></i><strong id="throughput-direct">—</strong></div><div><span>Accelerated</span><i><b id="bar-throughput-accelerated"></b></i><strong id="throughput-accelerated">—</strong></div></div>
-                  <span class="comparison-outcome" id="throughput-outcome">—</span>
-                </div>
-                <div class="comparison-row">
-                  <div class="comparison-label"><strong>P95 read latency</strong><small>95th percentile</small></div>
-                  <div class="comparison-bars"><div><span>Direct</span><i><b id="bar-p95-direct"></b></i><strong id="p95-direct">—</strong></div><div><span>Accelerated</span><i><b id="bar-p95-accelerated"></b></i><strong id="p95-accelerated">—</strong></div></div>
-                  <span class="comparison-outcome" id="p95-outcome">—</span>
-                </div>
-              </section>
-
-              <aside class="evidence-panel" aria-labelledby="evidence-title">
-                <span class="capability-label">Evidence card</span>
-                <h2 id="evidence-title">Local. Bounded. Reproducible.</h2>
-                <dl>
-                  <div><dt>Database</dt><dd id="benchmark-server">—</dd></div>
-                  <div><dt>Workload</dt><dd id="benchmark-workload">—</dd></div>
-                  <div><dt>Dataset</dt><dd id="benchmark-dataset">—</dd></div>
-                  <div><dt>Query</dt><dd id="benchmark-query">—</dd></div>
-                  <div><dt>Completed</dt><dd id="benchmark-completed">—</dd></div>
-                  <div><dt>Run ID</dt><dd id="benchmark-run-id">—</dd></div>
-                </dl>
-                <p id="benchmark-scope">Evidence applies only to this recorded environment.</p>
-              </aside>
-            </div>
-
-            <section class="benchmark-honesty" aria-label="Benchmark interpretation">
-              <strong>Connection capacity, not benchmark theater.</strong>
-              <p id="benchmark-caveat">Throughput and latency can improve or regress. Both remain visible.</p>
-            </section>
-          </div>
-        </section>
-
-        <section class="view" data-view="connections" aria-labelledby="connections-title" hidden>
-          <header class="view-header">
-            <div><p class="kicker">Relay boundary</p><h1 id="connections-title">Connections</h1><p class="view-description">Admission, limits, and the exact relationship between clients and database sockets.</p></div>
-            <span class="page-state"><i class="signal signal-ok"></i> accepting traffic</span>
-          </header>
-
-          <section class="relation-panel" aria-labelledby="relation-title">
-            <header class="section-bar"><div><p class="section-index">Physical relationship</p><h2 id="relation-title">One client. One upstream link.</h2></div><span class="mode-chip" id="connection-mode-chip">compatibility mode</span></header>
-            <div class="relation-diagram">
-              <div><span>Logical clients</span><strong id="connections-clients">0</strong></div>
-              <span class="relation-equals" id="relation-symbol" aria-hidden="true">=</span>
-              <div><span>Database links</span><strong id="connections-links">0</strong></div>
-              <p id="relation-copy">Connection reduction is disabled in this build. The safety limit still prevents an unbounded client spike from reaching MariaDB.</p>
+              <div class="tabs" id="connect-tabs" role="tablist" aria-label="Application"></div>
+              <div class="snippet" id="connect-panel" role="tabpanel" tabindex="0"><pre><code id="connect-code"></code></pre><button class="button" id="connect-copy" type="button">Copy</button></div>
             </div>
           </section>
 
-          <div class="split-grid">
-            <section class="data-panel" aria-labelledby="limits-title">
-              <header class="section-bar compact"><div><p class="section-index">Configured guardrails</p><h2 id="limits-title">Connection limits</h2></div></header>
-              <table>
-                <caption class="sr-only">Configured connection guardrails and current observations</caption>
-                <thead><tr><th>Boundary</th><th>Configured</th><th>Observed</th><th>Behavior</th></tr></thead>
-                <tbody>
-                  <tr><td>Logical clients</td><td id="limit-logical">—</td><td id="observed-logical">0</td><td>Listener admission</td></tr>
-                  <tr><td>Upstream links</td><td id="limit-upstream">—</td><td id="observed-upstream">0</td><td id="upstream-limit-behavior">Hard rejection at limit</td></tr>
-                  <tr><td>Queued requests</td><td id="limit-queued">—</td><td id="observed-queued">0</td><td id="queue-limit-behavior">Not active in relay mode</td></tr>
-                  <tr><td>Queued bytes</td><td id="limit-bytes">—</td><td>0 B</td><td>Not enforced in this build</td></tr>
-                </tbody>
-              </table>
-            </section>
+          <section class="setup-part" aria-labelledby="server-title">
+            <div class="setup-text"><h2 id="server-title">Database server</h2><p id="server-checked"></p></div>
+            <dl class="facts" id="server-facts"></dl>
+          </section>
 
-            <aside class="capability-panel">
-              <span class="capability-label">Session inventory</span>
-              <h2>Session inventory is not exposed yet.</h2>
-              <p id="session-inventory-copy">The compatibility relay forwards wire bytes without parsing client identity, transaction state, or query text.</p>
-              <ul class="plain-list"><li><span>Available</span>aggregate connection counts</li><li><span>Locked</span>session and transaction detail</li><li><span>Locked</span>query fingerprints</li></ul>
-            </aside>
-          </div>
-        </section>
+          <section class="setup-part" aria-labelledby="limits-title">
+            <div class="setup-text"><h2 id="limits-title">Limits</h2><p>Change them in the configuration file, then restart.</p></div>
+            <dl class="facts" id="limit-facts"></dl>
+          </section>
 
-        <section class="view" data-view="database" aria-labelledby="database-title" hidden>
-          <header class="view-header">
-            <div><p class="kicker">Single upstream</p><h1 id="database-title">Database</h1><p class="view-description">Read-only identity and session defaults observed by the health probe.</p></div>
-            <span class="page-state" id="db-checked">not checked</span>
-          </header>
+          <section class="setup-part" aria-labelledby="held-title">
+            <div class="setup-text"><h2 id="held-title">Held connections</h2><p>How often a client had to hold a connection, and why. Nobody else can use it meanwhile.</p></div>
+            <dl class="facts" id="held-facts"></dl>
+          </section>
 
-          <div class="database-layout">
-            <section class="database-identity" aria-labelledby="identity-title">
-              <div class="database-monogram" aria-hidden="true">DB</div>
-              <div><span class="section-index">Connected server</span><h2 id="identity-title"><span id="db-vendor">MariaDB</span> <b id="db-version">—</b></h2><p id="db-comment">Waiting for metadata.</p></div>
-              <span class="state-badge is-checking" id="database-state-detail">checking</span>
-            </section>
+          <section class="setup-part" aria-labelledby="refused-title">
+            <div class="setup-text"><h2 id="refused-title">Refused</h2><p>Logins and statements the accelerator turned away. <a href="#events">Events</a> shows the statements.</p></div>
+            <dl class="facts" id="refused-facts"></dl>
+          </section>
 
-            <section class="data-panel metadata-panel" aria-labelledby="metadata-title">
-              <header class="section-bar compact"><div><p class="section-index">Probe result</p><h2 id="metadata-title">Server and session metadata</h2></div><span class="source-label">read only</span></header>
-              <table>
-                <caption class="sr-only">Upstream database and session metadata</caption>
-                <tbody>
-                  <tr><th>Address</th><td id="db-address-detail">—</td><td>Configured upstream</td></tr>
-                  <tr><th>Database</th><td id="db-database">default</td><td>Selected schema</td></tr>
-                  <tr><th>Character set</th><td id="db-charset-detail">—</td><td>Connection default</td></tr>
-                  <tr><th>Collation</th><td id="db-collation">—</td><td>Connection default</td></tr>
-                  <tr><th>Isolation</th><td id="db-isolation-detail">—</td><td>Transaction default</td></tr>
-                  <tr><th>Autocommit</th><td id="db-autocommit-detail">—</td><td>Session default</td></tr>
-                  <tr><th>Time zone</th><td id="db-timezone">—</td><td>Session default</td></tr>
-                  <tr><th>SQL mode</th><td id="db-sql-mode">—</td><td>Server policy</td></tr>
-                </tbody>
-              </table>
-              <p class="inline-error" id="database-error" role="alert" hidden></p>
-            </section>
+          <section class="setup-part" aria-labelledby="benchmark-title">
+            <div class="setup-text"><h2 id="benchmark-title">Benchmark</h2><p id="benchmark-text"></p></div>
+            <div><table class="table table-benchmark" id="benchmark-table" hidden>
+              <thead><tr><th scope="col">Measured</th><th scope="col" class="num">Direct</th><th scope="col" class="num">Through the accelerator</th></tr></thead>
+              <tbody id="benchmark-body"></tbody></table>
+              <div class="snippet" id="benchmark-command" hidden><pre><code>accelerator benchmark --config accelerator.yaml</code></pre></div></div>
+          </section>
 
-            <aside class="probe-panel">
-              <span class="capability-label">Health probe</span>
-              <strong id="probe-latency-large">—</strong>
-              <small>round trip</small>
-              <p>Runs every five seconds on a separate diagnostic connection.</p>
-            </aside>
-          </div>
-        </section>
+          <section class="setup-part" aria-labelledby="metrics-title">
+            <div class="setup-text"><h2 id="metrics-title">Prometheus</h2><p>Metrics are served at <code>/metrics</code> on this address. Send the admin token as a bearer token.</p></div>
+            <div class="snippet"><pre><code id="metrics-code"></code></pre><button class="button" id="metrics-copy" type="button">Copy</button></div>
+          </section>
 
-        <section class="view" data-view="diagnostics" aria-labelledby="diagnostics-title" hidden>
-          <header class="view-header">
-            <div><p class="kicker">Runtime evidence</p><h1 id="diagnostics-title">Diagnostics</h1><p class="view-description">Build identity, endpoints, counters, and capability gates. No inferred claims.</p></div>
-            <span class="page-state">read only</span>
-          </header>
-
-          <div class="diagnostics-grid">
-            <section class="capability-ledger" aria-labelledby="ledger-title">
-              <header class="section-bar"><div><p class="section-index">Capability ledger</p><h2 id="ledger-title">What this process can do</h2></div></header>
-              <ul>
-                <li><span class="gate-state pass">Live</span><div><strong id="wire-capability-title">Native wire relay</strong><small id="wire-capability-detail">Byte-for-byte MySQL/MariaDB traffic forwarding.</small></div></li>
-                <li><span class="gate-state pass">Live</span><div><strong>Bounded admission</strong><small>New clients rejected when the upstream safety limit is full.</small></div></li>
-                <li><span class="gate-state pass">Live</span><div><strong>Upstream diagnostics</strong><small>Server identity, defaults, and latency probe.</small></div></li>
-                <li><span class="gate-state lock" id="pooling-gate-state">Locked</span><div><strong>Connection pooling</strong><small id="pooling-gate-detail">Requires protocol-aware session reset and pinning.</small></div></li>
-                <li><span class="gate-state lock">Locked</span><div><strong>Read acceleration</strong><small>Requires schema catalog and safe invalidation.</small></div></li>
-                <li><span class="gate-state lock">Locked</span><div><strong>Atomic extensions</strong><small>Requires durable journal and independent correctness audit.</small></div></li>
-              </ul>
-            </section>
-
-            <div class="diagnostic-stack">
-              <section class="endpoint-panel" aria-labelledby="endpoint-title">
-                <header class="section-bar compact"><div><p class="section-index">Local endpoints</p><h2 id="endpoint-title">Listeners</h2></div></header>
-                <dl><div><dt>Application traffic</dt><dd id="diag-relay-address">—</dd></div><div><dt>Client transport</dt><dd id="diag-client-tls">—</dd></div><div><dt>TLS certificate</dt><dd id="diag-client-tls-expiry">—</dd></div><div><dt>Upstream database</dt><dd id="diag-upstream-address">—</dd></div><div><dt>Operations console</dt><dd>127.0.0.1:19090</dd></div></dl>
-              </section>
-
-              <section class="build-panel" aria-labelledby="build-title">
-                <header class="section-bar compact"><div><p class="section-index">Binary identity</p><h2 id="build-title">Build</h2></div></header>
-                <dl><div><dt>Version</dt><dd id="build-version">—</dd></div><div><dt>Commit</dt><dd id="build-commit">—</dd></div><div><dt>Go</dt><dd id="build-go">—</dd></div><div><dt>Built</dt><dd id="build-date">—</dd></div><div><dt>Pin events</dt><dd id="diag-pin-reasons">none</dd></div><div><dt>Refusals</dt><dd id="diag-rejection-reasons">none</dd></div><div><dt>Reset discards</dt><dd id="diag-reset-discards">0</dd></div></dl>
-              </section>
-            </div>
-          </div>
+          <section class="setup-part" aria-labelledby="build-title">
+            <div class="setup-text"><h2 id="build-title">This process</h2></div>
+            <dl class="facts" id="build-facts"></dl>
+          </section>
         </section>
       </main>
     </div>
   </div>
 
-  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
-  <div class="sr-only" id="blocking-announcement" aria-live="assertive"></div>
+  <dialog class="dialog dialog-wide" id="statement-dialog" aria-labelledby="statement-dialog-title">
+    <h2 id="statement-dialog-title">Statement</h2>
+    <div class="snippet"><pre class="wrap"><code id="statement-sql"></code></pre></div>
+    <dl class="facts" id="statement-facts"></dl>
+    <div class="dialog-actions"><button class="button" id="statement-copy" type="button">Copy SQL</button><button class="button button-main" type="button" data-close>Close</button></div>
+  </dialog>
+
+  <dialog class="dialog" id="disconnect-dialog" aria-labelledby="disconnect-title" aria-describedby="disconnect-text">
+    <h2 id="disconnect-title">Disconnect this client?</h2>
+    <p id="disconnect-text"></p>
+    <p class="field-error" id="disconnect-error" role="alert"></p>
+    <div class="dialog-actions"><button class="button" type="button" data-close>Keep connected</button><button class="button button-danger" id="disconnect-confirm" type="button">Disconnect client</button></div>
+  </dialog>
+
+  <dialog class="dialog palette" id="palette" aria-label="Go to">
+    <input id="palette-input" type="text" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list" placeholder="Page, action, client or statement" autocomplete="off" spellcheck="false">
+    <ul id="palette-list" role="listbox" aria-label="Results"></ul>
+  </dialog>
+
+  <p class="toast" id="toast" role="status"></p>
 </body>
 </html>

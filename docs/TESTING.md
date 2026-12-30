@@ -33,6 +33,20 @@ Set `DBA_TEST_SERVER_PREFIX` to `DBA_TEST_MYSQL` or `DBA_TEST_MARIADB`, then pro
 
 Example variable names are `DBA_TEST_MYSQL_HOST`, `DBA_TEST_MYSQL_PORT`, and `DBA_TEST_MYSQL_PASSWORD`. The test process reads secrets only from the environment and never prints a DSN.
 
+The gateway tests create and drop schemas named `dba_test_*` and need an account that may do so. They also read `information_schema.PROCESSLIST` and use `KILL`.
+
+## Soak test
+
+`TestIntegrationSoak` runs 40 clients against 8 database connections while connections are killed, the database disappears and clients leave in the middle of a transaction. It checks that no client sees another client's state, that no transaction is applied in part, and that every confirmed commit exists. It runs for 4 seconds with the other tests. Before a release, run it longer; it then also checks memory and goroutines:
+
+```text
+DBA_TEST_SOAK=10m go test ./internal/gateway -run TestIntegrationSoak -timeout 15m -v
+```
+
+## Console
+
+`internal/ui` tests check that the console loads nothing from other hosts, has no inline styles or handlers, and that every element its script uses exists. Look at the pages in a browser after changing them: light and dark, at 390, 1024 and 1440 pixels, with the database stopped, and with every connection held.
+
 ## Coverage policy
 
 Coverage is evidence, not a vanity target. Every safety branch, state transition, failure class, and fixed correctness bug requires a test even when package percentage is already high.

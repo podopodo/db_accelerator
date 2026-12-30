@@ -23,6 +23,7 @@ type Metadata struct {
 	TimeZone             string `json:"time_zone"`
 	TransactionIsolation string `json:"transaction_isolation"`
 	Autocommit           bool   `json:"autocommit"`
+	MaxConnections       int    `json:"max_connections"` // what the server allows this account
 }
 
 // Report is emitted by doctor and readiness checks.
@@ -36,6 +37,7 @@ type Report struct {
 
 // Probe opens one physical connection, runs read-only checks, captures session
 // defaults on that same connection, and then closes everything.
+// tags: upstream_probe
 func (c *Connector) Probe(ctx context.Context) (Report, error) {
 	ctx, cancel := boundedContext(ctx, c.healthLimit)
 	defer cancel()
@@ -73,11 +75,12 @@ func (c *Connector) Probe(ctx context.Context) (Report, error) {
 	}, nil
 }
 
+// tags: upstream_probe
 func readMetadata(ctx context.Context, connection *sql.Conn) (Metadata, error) {
 	var metadata Metadata
 	var database sql.NullString
-	var autocommit int
-	err := connection.QueryRowContext(ctx, `SELECT VERSION(), @@version_comment, DATABASE(), @@character_set_connection, @@collation_connection, @@sql_mode, @@time_zone, @@autocommit`).Scan(
+	var autocommit, accountLimit int
+	err := connection.QueryRowContext(ctx, `SELECT VERSION(), @@version_comment, DATABASE(), @@character_set_connection, @@collation_connection, @@sql_mode, @@time_zone, @@autocommit, @@max_connections, @@max_user_connections`).Scan(
 		&metadata.Version,
 		&metadata.VersionComment,
 		&database,
@@ -86,13 +89,18 @@ func readMetadata(ctx context.Context, connection *sql.Conn) (Metadata, error) {
 		&metadata.SQLMode,
 		&metadata.TimeZone,
 		&autocommit,
+		&metadata.MaxConnections,
+		&accountLimit,
 	)
 	if err != nil {
 		return Metadata{}, classify("read server metadata", err)
 	}
 	metadata.Database = database.String
 	metadata.Autocommit = autocommit != 0
-	metadata.Vendor = detectVendor(metadata.Version, metadata.VersionComment)
+	if accountLimit > 0 {
+		metadata.MaxConnections = min(metadata.MaxConnections, accountLimit)
+	}
+	metadata.Vendor = DetectVendor(metadata.Version, metadata.VersionComment)
 	if metadata.Vendor == "unsupported" {
 		return Metadata{}, &Error{Kind: KindServer, Operation: "validate server identity", Err: fmt.Errorf("unsupported server %q", metadata.VersionComment)}
 	}
@@ -107,7 +115,9 @@ func readMetadata(ctx context.Context, connection *sql.Conn) (Metadata, error) {
 	return metadata, nil
 }
 
-func detectVendor(version, comment string) string {
+// DetectVendor returns mariadb, mysql, or unsupported.
+// tags: upstream_probe, server_facts
+func DetectVendor(version, comment string) string {
 	identity := strings.ToLower(version + " " + comment)
 	switch {
 	case strings.Contains(identity, "mariadb"):
@@ -121,6 +131,7 @@ func detectVendor(version, comment string) string {
 	}
 }
 
+// tags: upstream_probe
 func beginsWithNumericVersion(version string) bool {
 	if version == "" || version[0] < '0' || version[0] > '9' {
 		return false
@@ -128,11 +139,13 @@ func beginsWithNumericVersion(version string) bool {
 	return strings.Contains(version, ".")
 }
 
+// tags: upstream_probe
 func isUnknownVariable(err error) bool {
 	var mysqlError *driver.MySQLError
 	return errors.As(err, &mysqlError) && mysqlError.Number == 1193
 }
 
+// tags: upstream_probe
 func boundedContext(parent context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
 	if deadline, ok := parent.Deadline(); ok && time.Until(deadline) <= limit {
 		return context.WithCancel(parent)

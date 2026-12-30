@@ -10,6 +10,7 @@ const (
 	ClientConnectWithDB              Capability = 1 << 3
 	ClientCompress                   Capability = 1 << 5
 	ClientLocalFiles                 Capability = 1 << 7
+	ClientIgnoreSpace                Capability = 1 << 8
 	ClientProtocol41                 Capability = 1 << 9
 	ClientSSL                        Capability = 1 << 11
 	ClientTransactions               Capability = 1 << 13
@@ -41,5 +42,6 @@ const DefaultServerCapabilities = ClientLongPassword |
 	ClientDeprecateEOF
 
 const (
-	ServerStatusAutocommit uint16 = 0x0002
+	ServerStatusAutocommit         uint16 = 0x0002
+	ServerStatusNoBackslashEscapes uint16 = 0x0200
 )

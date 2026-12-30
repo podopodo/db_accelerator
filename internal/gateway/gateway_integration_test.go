@@ -25,6 +25,7 @@ import (
 	"github.com/podopodo/db_accelerator/internal/upstream"
 )
 
+// tags: differential_test, transactions
 func TestIntegrationPooledGatewayTransactionsAndFanIn(t *testing.T) {
 	prefix := os.Getenv("DBA_TEST_SERVER_PREFIX")
 	if prefix == "" {
@@ -214,44 +215,6 @@ func TestIntegrationPooledGatewayTransactionsAndFanIn(t *testing.T) {
 		t.Fatalf("column metadata direct=%+v accelerated=%+v", directShape, acceleratedShape)
 	}
 
-	if _, err := admin.Exec("CREATE TABLE " + databaseName + ".reset_isolation (id INT PRIMARY KEY) ENGINE=InnoDB"); err != nil {
-		t.Fatal(err)
-	}
-	dirtyConnection, err := service.database.Conn(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, statement := range []string{
-		"SET autocommit=0",
-		"SET NAMES latin1 COLLATE latin1_swedish_ci",
-		"SET SESSION time_zone = '+00:00'",
-		"SET SESSION sql_mode = 'ANSI'",
-		"INSERT INTO " + databaseName + ".reset_isolation VALUES (1)",
-	} {
-		if _, err := dirtyConnection.ExecContext(context.Background(), statement); err != nil {
-			dirtyConnection.Close()
-			t.Fatalf("contaminate physical session: %v", err)
-		}
-	}
-	if err := dirtyConnection.Close(); err != nil {
-		t.Fatal(err)
-	}
-	var resetRows, resetAutocommit int
-	var resetCharset, resetCollation, resetSQLMode, resetTimeZone string
-	resetQuery := "SELECT (SELECT COUNT(*) FROM " + databaseName + ".reset_isolation), @@autocommit, @@character_set_connection, @@collation_connection, @@sql_mode, @@time_zone"
-	if err := client.QueryRow(resetQuery).Scan(&resetRows, &resetAutocommit, &resetCharset, &resetCollation, &resetSQLMode, &resetTimeZone); err != nil {
-		t.Fatal(err)
-	}
-	baseline := service.baseline
-	if resetRows != 0 || resetAutocommit != 1 || resetCharset != baseline.CharacterSet || resetCollation != baseline.Collation || resetSQLMode != baseline.SQLMode || resetTimeZone != baseline.TimeZone {
-		t.Fatalf("connection reset rows=%d autocommit=%d charset=%q collation=%q sql_mode=%q time_zone=%q baseline=%+v", resetRows, resetAutocommit, resetCharset, resetCollation, resetSQLMode, resetTimeZone, baseline)
-	}
-	for _, unsupported := range []string{"SET @client_secret = 1", "CREATE TEMPORARY TABLE unsafe_temp (id INT)"} {
-		if _, err := client.Exec(unsupported); err == nil {
-			t.Fatalf("unsafe session state was accepted: %s", unsupported)
-		}
-	}
-
 	if _, err := client.Exec(`CREATE TABLE differential_values (
 		id INT PRIMARY KEY,
 		text_value VARCHAR(64) NOT NULL,
@@ -310,15 +273,12 @@ func TestIntegrationPooledGatewayTransactionsAndFanIn(t *testing.T) {
 	if directCast != acceleratedCast || directWarnings == 0 || acceleratedWarnings != directWarnings {
 		t.Fatalf("warning result direct=%d/%d accelerated=%d/%d", directCast, directWarnings, acceleratedCast, acceleratedWarnings)
 	}
-	resetDiscardsBefore := service.resetDiscards.Load()
 	if err := client.QueryRow("SELECT 1").Scan(&answer); err != nil || answer != 1 {
-		t.Fatalf("query after warning contamination value=%d err=%v", answer, err)
+		t.Fatalf("query after warning value=%d err=%v", answer, err)
 	}
-	if service.resetDiscards.Load() <= resetDiscardsBefore {
-		var warningsAfterReset uint16
-		if err := client.QueryRow("SHOW COUNT(*) WARNINGS").Scan(&warningsAfterReset); err != nil || warningsAfterReset != 0 {
-			t.Fatalf("warning state survived verified reset count=%d err=%v", warningsAfterReset, err)
-		}
+	var warningsAfter uint16
+	if err := client.QueryRow("SHOW COUNT(*) WARNINGS").Scan(&warningsAfter); err != nil || warningsAfter != 0 {
+		t.Fatalf("warnings survived the next statement count=%d err=%v", warningsAfter, err)
 	}
 	var largeValue string
 	if err := client.QueryRow("SELECT REPEAT('x', 1048576)").Scan(&largeValue); err != nil || len(largeValue) != 1048576 {
@@ -710,7 +670,7 @@ func TestIntegrationPooledGatewayTransactionsAndFanIn(t *testing.T) {
 	}
 	shutdownResult := make(chan error, 1)
 	go func() {
-		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), time.Second)
 		defer shutdownCancel()
 		shutdownResult <- service.Shutdown(shutdownCtx)
 	}()
@@ -735,6 +695,7 @@ func TestIntegrationPooledGatewayTransactionsAndFanIn(t *testing.T) {
 	}
 }
 
+// tags: differential_test, transactions
 func runAtomicTransferGate(t *testing.T, server string, direct, accelerated *sql.DB, cfg config.Config, secrets config.Secrets, service *Service, databaseName string) {
 	t.Helper()
 	for _, table := range []string{"atomic_direct_accounts", "atomic_proxy_accounts"} {
@@ -770,7 +731,7 @@ func runAtomicTransferGate(t *testing.T, server string, direct, accelerated *sql
 			_ = tx.Rollback()
 		}
 		if err != nil {
-			saveAtomicFailure(t, server, service.baseline.TransactionIsolation, operations, err)
+			saveAtomicFailure(t, server, testIsolation(t, direct), operations, err)
 		}
 	}
 	const workers = 8
@@ -809,15 +770,16 @@ func runAtomicTransferGate(t *testing.T, server string, direct, accelerated *sql
 	wait.Wait()
 	close(errorsFound)
 	for err := range errorsFound {
-		saveAtomicFailure(t, server, service.baseline.TransactionIsolation, operations, err)
+		saveAtomicFailure(t, server, testIsolation(t, direct), operations, err)
 	}
 	directBalances := readAccountBalances(t, direct, databaseName+".atomic_direct_accounts")
 	proxyBalances := readAccountBalances(t, accelerated, "atomic_proxy_accounts")
 	if fmt.Sprint(directBalances) != fmt.Sprint(proxyBalances) || sumBalances(proxyBalances) != 4000 {
-		saveAtomicFailure(t, server, service.baseline.TransactionIsolation, operations, fmt.Errorf("direct=%v proxy=%v sum=%d", directBalances, proxyBalances, sumBalances(proxyBalances)))
+		saveAtomicFailure(t, server, testIsolation(t, direct), operations, fmt.Errorf("direct=%v proxy=%v sum=%d", directBalances, proxyBalances, sumBalances(proxyBalances)))
 	}
 }
 
+// tags: differential_test, testkit
 func readAccountBalances(t *testing.T, database *sql.DB, table string) []int64 {
 	t.Helper()
 	rows, err := database.Query("SELECT balance FROM " + table + " ORDER BY id")
@@ -839,6 +801,17 @@ func readAccountBalances(t *testing.T, database *sql.DB, table string) []int64 {
 	return balances
 }
 
+// tags: testkit
+func testIsolation(t *testing.T, database *sql.DB) string {
+	t.Helper()
+	var name, value string
+	if err := database.QueryRow("SHOW VARIABLES WHERE Variable_name IN ('transaction_isolation', 'tx_isolation')").Scan(&name, &value); err != nil {
+		t.Fatal(err)
+	}
+	return value
+}
+
+// tags: differential_test, testkit
 func sumBalances(balances []int64) int64 {
 	var total int64
 	for _, balance := range balances {
@@ -847,6 +820,7 @@ func sumBalances(balances []int64) int64 {
 	return total
 }
 
+// tags: differential_test, testkit
 func saveAtomicFailure(t *testing.T, server, isolation string, operations []testkit.AtomicOperation, cause error) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "atomic-reproduction.json")
@@ -865,6 +839,7 @@ func saveAtomicFailure(t *testing.T, server, isolation string, operations []test
 	t.Fatalf("atomic failure=%v; reproduction=%s", cause, path)
 }
 
+// tags: differential_test, testkit
 func assertDifferentialMatch(t *testing.T, server string, run int, operation string, direct, accelerated testkit.DifferentialSnapshot) {
 	t.Helper()
 	mismatches := testkit.CompareDifferential(direct, accelerated)
@@ -889,6 +864,7 @@ func assertDifferentialMatch(t *testing.T, server string, run int, operation str
 	t.Fatalf("differential mismatch=%+v; reproduction=%s", mismatches, path)
 }
 
+// tags: differential_test, testkit
 func monitorHeap(done <-chan struct{}, result chan<- uint64) {
 	ticker := time.NewTicker(2 * time.Millisecond)
 	defer ticker.Stop()
@@ -918,6 +894,7 @@ type columnShape struct {
 	HasDecimal bool
 }
 
+// tags: differential_test, testkit
 func readColumnShape(t *testing.T, database *sql.DB, query string) []columnShape {
 	t.Helper()
 	rows, err := database.Query(query)
@@ -940,6 +917,7 @@ func readColumnShape(t *testing.T, database *sql.DB, query string) []columnShape
 	return shape
 }
 
+// tags: differential_test, testkit
 func openGatewayClient(t *testing.T, cfg config.Config, secrets config.Secrets, address string) *sql.DB {
 	t.Helper()
 	client := driver.NewConfig()
@@ -969,7 +947,8 @@ func openGatewayClient(t *testing.T, cfg config.Config, secrets config.Secrets, 
 	return database
 }
 
-func gatewayIntegrationConfiguration(t *testing.T, prefix string) (config.Config, config.Secrets) {
+// tags: differential_test, testkit
+func gatewayIntegrationConfiguration(t testing.TB, prefix string) (config.Config, config.Secrets) {
 	t.Helper()
 	required := func(suffix string) string {
 		value := os.Getenv(prefix + "_" + suffix)
@@ -987,6 +966,7 @@ func gatewayIntegrationConfiguration(t *testing.T, prefix string) (config.Config
 	cfg.Upstream.Host = required("HOST")
 	cfg.Upstream.Port = port
 	cfg.Upstream.User = required("USER")
+	cfg.Server.MySQLMode = "pooled"
 	cfg.Server.MySQLClientUser = "accelerator-test-client"
 	cfg.Upstream.Database = ""
 	cfg.Upstream.TLSMode = "disabled"

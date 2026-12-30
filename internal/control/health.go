@@ -14,6 +14,7 @@ import (
 
 var requestSequence atomic.Uint64
 
+// tags: admin_api
 func HealthHandler(state *lifecycle.Manager, info buildinfo.Info) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) {
@@ -36,9 +37,10 @@ func HealthHandler(state *lifecycle.Manager, info buildinfo.Info) http.Handler {
 	return securityHeaders(mux)
 }
 
-// AppHandler serves the embedded operations cockpit and versioned read-only API.
+// AppHandler serves the embedded operations console and its versioned API.
 // When adminToken is set, operational API routes require an authenticated,
 // HTTP-only same-site session cookie.
+// tags: admin_api
 func AppHandler(state *lifecycle.Manager, info buildinfo.Info, runtime *Runtime, adminToken string) http.Handler {
 	mux := http.NewServeMux()
 	auth := newAdminAuth(adminToken)
@@ -59,21 +61,15 @@ func AppHandler(state *lifecycle.Manager, info buildinfo.Info, runtime *Runtime,
 		writeJSON(w, http.StatusOK, runtime.Snapshot().Relay)
 	})))
 	mux.Handle("GET /api/v1/config", auth.require(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		snapshot := runtime.Snapshot()
-		writeJSON(w, http.StatusOK, map[string]any{
-			"limits": snapshot.Limits,
-			"relay": map[string]any{
-				"listen_address":   snapshot.Relay.ListenAddress,
-				"upstream_address": snapshot.Relay.UpstreamAddress,
-				"mode":             snapshot.Relay.Mode,
-			},
-			"read_only": true,
-		})
+		writeJSON(w, http.StatusOK, runtime.settings())
 	})))
+	runtime.monitorRoutes(mux, auth)
+	mux.Handle("GET /metrics", auth.scrape(http.HandlerFunc(runtime.metrics)))
 	mux.Handle("/", ui.Handler())
-	return securityHeaders(mux)
+	return securityHeaders(auth.localOnly(mux))
 }
 
+// tags: admin_api
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -89,6 +85,7 @@ func securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
+// tags: admin_api
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)

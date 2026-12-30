@@ -6,13 +6,17 @@ const (
 	CommandQuit             byte = 0x01
 	CommandInitDB           byte = 0x02
 	CommandQuery            byte = 0x03
+	CommandFieldList        byte = 0x04
 	CommandPing             byte = 0x0e
+	CommandChangeUser       byte = 0x11
 	CommandStmtPrepare      byte = 0x16
 	CommandStmtExecute      byte = 0x17
 	CommandStmtSendLongData byte = 0x18
 	CommandStmtClose        byte = 0x19
 	CommandStmtReset        byte = 0x1a
+	CommandSetOption        byte = 0x1b
 	CommandStmtFetch        byte = 0x1c
+	CommandResetConnection  byte = 0x1f
 )
 
 const (
@@ -68,6 +72,7 @@ type ColumnDefinition struct {
 	Decimals      byte
 }
 
+// tags: client_protocol
 func OKPayload(affectedRows, lastInsertID uint64, status, warnings uint16) []byte {
 	payload := []byte{0x00}
 	payload = AppendLengthEncodedInteger(payload, affectedRows)
@@ -77,6 +82,7 @@ func OKPayload(affectedRows, lastInsertID uint64, status, warnings uint16) []byt
 	return payload
 }
 
+// tags: client_protocol
 func ErrorPayload(code uint16, sqlState, message string) []byte {
 	if len(sqlState) != 5 {
 		sqlState = "HY000"
@@ -89,6 +95,14 @@ func ErrorPayload(code uint16, sqlState, message string) []byte {
 	return payload
 }
 
+// InitialErrorPayload is an error sent instead of the greeting. Clients cannot
+// parse a SQLSTATE before capabilities are known.
+// tags: client_protocol
+func InitialErrorPayload(code uint16, message string) []byte {
+	return append(binary.LittleEndian.AppendUint16([]byte{0xff}, code), message...)
+}
+
+// tags: client_protocol
 func PrepareOKPayload(statementID uint32, columns, parameters, warnings uint16) []byte {
 	payload := []byte{0x00}
 	payload = binary.LittleEndian.AppendUint32(payload, statementID)
@@ -99,6 +113,7 @@ func PrepareOKPayload(statementID uint32, columns, parameters, warnings uint16) 
 	return payload
 }
 
+// tags: client_protocol
 func EOFPayload(status, warnings uint16) []byte {
 	payload := []byte{0xfe}
 	payload = binary.LittleEndian.AppendUint16(payload, warnings)
@@ -106,10 +121,12 @@ func EOFPayload(status, warnings uint16) []byte {
 	return payload
 }
 
+// tags: client_protocol
 func ColumnCountPayload(count uint64) []byte {
 	return AppendLengthEncodedInteger(nil, count)
 }
 
+// tags: client_protocol
 func ColumnDefinitionPayload(column ColumnDefinition) []byte {
 	charset := column.Charset
 	if charset == 0 {
@@ -134,6 +151,7 @@ func ColumnDefinitionPayload(column ColumnDefinition) []byte {
 	return payload
 }
 
+// tags: client_protocol
 func TextRowPayload(values [][]byte, nulls []bool) []byte {
 	payload := make([]byte, 0, len(values)*8)
 	for index, value := range values {
@@ -146,11 +164,13 @@ func TextRowPayload(values [][]byte, nulls []bool) []byte {
 	return payload
 }
 
+// tags: client_protocol
 func AppendLengthEncodedBytes(target, value []byte) []byte {
 	target = AppendLengthEncodedInteger(target, uint64(len(value)))
 	return append(target, value...)
 }
 
+// tags: client_protocol
 func AppendLengthEncodedInteger(target []byte, value uint64) []byte {
 	switch {
 	case value < 0xfb:

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,6 +40,7 @@ type mysqlService interface {
 	Snapshot() relay.Snapshot
 }
 
+// tags: server_boot
 func New(cfg config.Config, secrets config.Secrets, logger *slog.Logger) *App {
 	if logger == nil {
 		logger = slog.New(slog.NewJSONHandler(os.Stderr, nil))
@@ -52,10 +54,13 @@ func New(cfg config.Config, secrets config.Secrets, logger *slog.Logger) *App {
 	}
 }
 
+// tags: server_boot
 func (a *App) Ready() <-chan struct{} { return a.ready }
 
+// tags: server_boot
 func (a *App) State() *lifecycle.Manager { return a.state }
 
+// tags: server_boot, admin_api
 func (a *App) AdminAddress() string {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
@@ -63,6 +68,7 @@ func (a *App) AdminAddress() string {
 }
 
 // Run serves the foundation control endpoints until the context is cancelled.
+// tags: server_boot, server_shutdown
 func (a *App) Run(ctx context.Context) error {
 	if err := os.MkdirAll(a.cfg.Server.DataDir, 0o700); err != nil {
 		_ = a.state.Transition(lifecycle.Failed, "create data directory", time.Now())
@@ -83,7 +89,7 @@ func (a *App) Run(ctx context.Context) error {
 			_ = a.state.Transition(lifecycle.Failed, "configure upstream", time.Now())
 			return err
 		}
-		if a.cfg.Server.MySQLMode == "pooled" {
+		if strings.EqualFold(a.cfg.Server.MySQLMode, "pooled") {
 			trafficService, err = gateway.New(a.cfg, a.secrets, connector, a.logger)
 		} else {
 			trafficService, err = relay.New(relay.Config{
@@ -152,23 +158,38 @@ func (a *App) Run(ctx context.Context) error {
 		_ = a.state.Transition(lifecycle.Draining, "admin server stopped", time.Now())
 	}
 
-	shutdownDuration, _ := a.cfg.ShutdownDuration()
-	shutdownContext, cancel := context.WithTimeout(context.Background(), shutdownDuration)
-	defer cancel()
-	if err := server.Shutdown(shutdownContext); err != nil {
+	if err := a.shutdown(trafficService, server); err != nil {
 		_ = a.state.Transition(lifecycle.Failed, "graceful shutdown failed", time.Now())
-		_ = server.Close()
 		return err
-	}
-	if trafficService != nil {
-		if err := trafficService.Shutdown(shutdownContext); err != nil && !errors.Is(err, context.Canceled) {
-			_ = a.state.Transition(lifecycle.Failed, "relay shutdown failed", time.Now())
-			return err
-		}
 	}
 	if err := a.state.Transition(lifecycle.Stopped, "shutdown complete", time.Now()); err != nil {
 		return err
 	}
 	a.logger.Info("accelerator stopped")
 	return nil
+}
+
+// shutdown lets database clients finish first. The console stays available
+// until then, so an operator can watch the drain.
+// tags: server_shutdown
+func (a *App) shutdown(traffic mysqlService, admin *http.Server) error {
+	limit, err := a.cfg.ShutdownDuration()
+	if err != nil {
+		return err
+	}
+	var trafficErr error
+	if traffic != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
+		trafficErr = traffic.Shutdown(ctx)
+		cancel()
+		if errors.Is(trafficErr, context.Canceled) {
+			trafficErr = nil
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := admin.Shutdown(ctx); err != nil {
+		_ = admin.Close() // only console requests are cut off
+	}
+	return trafficErr
 }

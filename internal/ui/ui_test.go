@@ -1,14 +1,15 @@
 package ui
 
 import (
-	"bytes"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 )
 
+// tags: console_ui
 func TestEmbeddedDashboardAndAssets(t *testing.T) {
 	handler := Handler()
 	for _, test := range []struct {
@@ -39,6 +40,7 @@ func TestEmbeddedDashboardAndAssets(t *testing.T) {
 	}
 }
 
+// tags: console_ui
 func TestUnknownDashboardRouteIs404(t *testing.T) {
 	response := httptest.NewRecorder()
 	Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/missing", nil))
@@ -47,48 +49,63 @@ func TestUnknownDashboardRouteIs404(t *testing.T) {
 	}
 }
 
-func TestDashboardQualityContractAssets(t *testing.T) {
-	index := readEmbedded(t, "assets/index.html")
-	css := readEmbedded(t, "assets/app.css")
-	script := readEmbedded(t, "assets/app.js")
-	combined := strings.ToLower(string(index) + string(css) + string(script))
-	if !strings.Contains(string(index), "/assets/app.css?v=7") || !strings.Contains(string(index), "/assets/app.js?v=7") {
-		t.Fatal("dashboard assets are missing their binary revision key")
-	}
-	for _, marker := range []string{"data-view=\"performance\"", "benchmark-reduction", "benchmark-caveat"} {
-		if !strings.Contains(string(index), marker) {
-			t.Fatalf("dashboard performance evidence missing %q", marker)
+// The console must work on a server without internet access, and the content
+// security policy forbids inline code.
+// tags: console_ui
+func TestConsoleLoadsNothingFromOutside(t *testing.T) {
+	index := string(readEmbedded(t, "assets/index.html"))
+	for _, name := range []string{"assets/index.html", "assets/app.css", "assets/app.js"} {
+		content := string(readEmbedded(t, name))
+		for _, forbidden := range []string{"https://", "http://", "innerHTML", "eval("} {
+			if strings.Contains(content, forbidden) {
+				t.Errorf("%s contains %q", name, forbidden)
+			}
 		}
 	}
-
-	for _, forbidden := range []string{
-		"https://", "http://", "glassmorphism", "gradient text", "revolutionize", "world-class", "seamlessly",
-	} {
-		if strings.Contains(combined, forbidden) {
-			t.Fatalf("dashboard contains forbidden or network-dependent pattern %q", forbidden)
+	for _, inline := range []string{" style=", " onclick=", "<style"} {
+		if strings.Contains(index, inline) {
+			t.Errorf("index.html contains %q, which the content security policy blocks", inline)
 		}
 	}
-	for _, required := range []string{
-		"@font-face", "--hue-1-500", "--hue-2-500", "--hue-3-500",
-		"prefers-reduced-motion", "forced-colors", "@media (max-width: 900px)", "@media (max-width: 640px)",
-	} {
-		if !strings.Contains(string(css), required) {
-			t.Fatalf("dashboard CSS missing quality contract marker %q", required)
-		}
-	}
-	for _, name := range []string{
-		"assets/fonts/BricolageGrotesque-Variable.ttf",
-		"assets/fonts/Lora-Variable.ttf",
-		"assets/fonts/IBMPlexMono-Regular.ttf",
-		"assets/fonts/IBMPlexMono-SemiBold.ttf",
-	} {
-		font := readEmbedded(t, name)
-		if len(font) < 4 || !bytes.Equal(font[:4], []byte{0x00, 0x01, 0x00, 0x00}) {
-			t.Fatalf("%s is not an embedded TrueType font", name)
+	for _, name := range regexp.MustCompile(`/assets/([a-zA-Z0-9/._-]+)`).FindAllStringSubmatch(index+string(readEmbedded(t, "assets/app.css")), -1) {
+		response := httptest.NewRecorder()
+		Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/assets/"+name[1], nil))
+		if response.Code != http.StatusOK {
+			t.Errorf("%s is used but not served", name[0])
 		}
 	}
 }
 
+// Every id the script looks up must exist, because a missing one stops it.
+// tags: console_ui
+func TestConsoleScriptFindsItsElements(t *testing.T) {
+	index := string(readEmbedded(t, "assets/index.html"))
+	script := string(readEmbedded(t, "assets/app.js"))
+	for _, match := range regexp.MustCompile(`(?:byId|drawFacts|countFacts|drawChips)\("([a-z-]+)"`).FindAllStringSubmatch(script, -1) {
+		if !strings.Contains(index, `id="`+match[1]+`"`) {
+			t.Errorf("no element has the id %q", match[1])
+		}
+	}
+	for _, match := range regexp.MustCompile(` (?:for|aria-labelledby|aria-describedby|aria-controls)="([a-z -]+)"`).FindAllStringSubmatch(index, -1) {
+		for _, id := range strings.Fields(match[1]) {
+			if !strings.Contains(index, `id="`+id+`"`) {
+				t.Errorf("a label points to the missing id %q", id)
+			}
+		}
+	}
+}
+
+// tags: console_ui
+func TestConsoleRespectsUserPreferences(t *testing.T) {
+	css := string(readEmbedded(t, "assets/app.css"))
+	for _, required := range []string{"prefers-reduced-motion", "prefers-color-scheme: dark", "forced-colors", ":focus-visible"} {
+		if !strings.Contains(css, required) {
+			t.Errorf("app.css does not handle %s", required)
+		}
+	}
+}
+
+// tags: console_ui
 func TestDashboardRejectsUnlistedAssets(t *testing.T) {
 	for _, target := range []string{"/assets/fonts/OFL.txt", "/assets/fonts/missing.ttf"} {
 		response := httptest.NewRecorder()
@@ -99,6 +116,7 @@ func TestDashboardRejectsUnlistedAssets(t *testing.T) {
 	}
 }
 
+// tags: console_ui
 func readEmbedded(t *testing.T, name string) []byte {
 	t.Helper()
 	data, err := fs.ReadFile(embedded, name)

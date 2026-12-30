@@ -1,6 +1,6 @@
 # Support policy
 
-Database Accelerator is a personal experimental project. It is provided without support, warranty, service-level agreement, maintenance promise, or compatibility guarantee.
+Database Accelerator is a personal project in beta. It is provided without support, warranty, service-level agreement, maintenance promise, or compatibility guarantee.
 
 The maintainer may answer questions or investigate reports when interested and available. Silence does not mean a report was accepted, scheduled, or reproduced. Feature requests and roadmap votes do not control project direction.
 

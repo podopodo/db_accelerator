@@ -11,6 +11,10 @@ const (
 	defaultAuthWindow   = time.Minute
 	defaultAuthLockout  = time.Minute
 	defaultAuthEntries  = 4096
+
+	// A host with a working login is not locked out when another program on it
+	// uses a wrong password.
+	defaultAuthTrust = time.Hour
 )
 
 type authAttempt struct {
@@ -18,6 +22,7 @@ type authAttempt struct {
 	windowStart  time.Time
 	blockedUntil time.Time
 	lastSeen     time.Time
+	lastSuccess  time.Time
 }
 
 type authLimiter struct {
@@ -27,9 +32,11 @@ type authLimiter struct {
 	maxFailures int
 	window      time.Duration
 	lockout     time.Duration
+	trust       time.Duration
 	maxEntries  int
 }
 
+// tags: gateway_login, auth
 func newAuthLimiter() *authLimiter {
 	return &authLimiter{
 		attempts:    make(map[string]authAttempt),
@@ -37,10 +44,12 @@ func newAuthLimiter() *authLimiter {
 		maxFailures: defaultAuthFailures,
 		window:      defaultAuthWindow,
 		lockout:     defaultAuthLockout,
+		trust:       defaultAuthTrust,
 		maxEntries:  defaultAuthEntries,
 	}
 }
 
+// tags: gateway_login, auth
 func (l *authLimiter) allowed(remoteAddress string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -55,12 +64,10 @@ func (l *authLimiter) allowed(remoteAddress string) bool {
 		l.attempts[key] = attempt
 		return false
 	}
-	if now.Sub(attempt.windowStart) >= l.window {
-		delete(l.attempts, key)
-	}
 	return true
 }
 
+// tags: gateway_login, auth
 func (l *authLimiter) failure(remoteAddress string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -71,22 +78,30 @@ func (l *authLimiter) failure(remoteAddress string) {
 		l.evictOldest()
 	}
 	if !ok || now.Sub(attempt.windowStart) >= l.window {
-		attempt = authAttempt{windowStart: now}
+		attempt = authAttempt{windowStart: now, lastSuccess: attempt.lastSuccess}
 	}
 	attempt.failures++
 	attempt.lastSeen = now
-	if attempt.failures >= l.maxFailures {
+	trusted := !attempt.lastSuccess.IsZero() && now.Sub(attempt.lastSuccess) < l.trust
+	if attempt.failures >= l.maxFailures && !trusted {
 		attempt.blockedUntil = now.Add(l.lockout)
 	}
 	l.attempts[key] = attempt
 }
 
+// tags: gateway_login, auth
 func (l *authLimiter) success(remoteAddress string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	delete(l.attempts, authKey(remoteAddress))
+	now := l.now()
+	key := authKey(remoteAddress)
+	if _, ok := l.attempts[key]; !ok && len(l.attempts) >= l.maxEntries {
+		l.evictOldest()
+	}
+	l.attempts[key] = authAttempt{windowStart: now, lastSeen: now, lastSuccess: now}
 }
 
+// tags: gateway_login, auth
 func (l *authLimiter) evictOldest() {
 	var oldestKey string
 	var oldest time.Time
@@ -99,6 +114,7 @@ func (l *authLimiter) evictOldest() {
 	delete(l.attempts, oldestKey)
 }
 
+// tags: gateway_login, auth
 func authKey(remoteAddress string) string {
 	host, _, err := net.SplitHostPort(remoteAddress)
 	if err == nil && host != "" {

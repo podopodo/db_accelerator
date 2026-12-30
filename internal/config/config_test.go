@@ -9,6 +9,7 @@ import (
 	"testing"
 )
 
+// tags: config
 func TestDefaultValid(t *testing.T) {
 	cfg := Default()
 	if cfg.Server.MySQLMode != "transparent" {
@@ -19,6 +20,7 @@ func TestDefaultValid(t *testing.T) {
 	}
 }
 
+// tags: config
 func TestLoadMySQLModeFromEnvironment(t *testing.T) {
 	cfg, err := Load(LoadOptions{LookupEnv: func(name string) (string, bool) {
 		if name == "DBA_MYSQL_MODE" {
@@ -34,6 +36,7 @@ func TestLoadMySQLModeFromEnvironment(t *testing.T) {
 	}
 }
 
+// tags: config
 func TestValidateRejectsInvalidMySQLMode(t *testing.T) {
 	cfg := Default()
 	cfg.Server.MySQLMode = "magical"
@@ -42,6 +45,7 @@ func TestValidateRejectsInvalidMySQLMode(t *testing.T) {
 	}
 }
 
+// tags: config
 func TestLoadPrecedenceAndRelativeDataDir(t *testing.T) {
 	directory := t.TempDir()
 	basePath := filepath.Join(directory, "accelerator.yaml")
@@ -80,6 +84,7 @@ logging:
 	}
 }
 
+// tags: config
 func TestLoadRejectsUnknownField(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "bad.yaml")
 	writeTestFile(t, path, "version: 1\nunknown_field: true\n")
@@ -88,6 +93,7 @@ func TestLoadRejectsUnknownField(t *testing.T) {
 	}
 }
 
+// tags: config
 func TestLoadRejectsInvalidEnvironment(t *testing.T) {
 	_, err := Load(LoadOptions{LookupEnv: func(name string) (string, bool) {
 		if name == "DBA_MAX_LOGICAL_CONNECTIONS" {
@@ -100,6 +106,7 @@ func TestLoadRejectsInvalidEnvironment(t *testing.T) {
 	}
 }
 
+// tags: config
 func TestLoadNormalizesRelativeUpstreamCA(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "accelerator.yaml")
@@ -120,6 +127,7 @@ upstream:
 	}
 }
 
+// tags: config
 func TestValidateRejectsUnsafeUpstreamLimits(t *testing.T) {
 	cfg := Default()
 	cfg.Upstream.Enabled = true
@@ -131,6 +139,7 @@ func TestValidateRejectsUnsafeUpstreamLimits(t *testing.T) {
 	}
 }
 
+// tags: config
 func TestPooledListenerRequiresExplicitPrivateBoundaryOptIn(t *testing.T) {
 	cfg := Default()
 	cfg.Server.MySQLMode = "pooled"
@@ -144,6 +153,40 @@ func TestPooledListenerRequiresExplicitPrivateBoundaryOptIn(t *testing.T) {
 	}
 }
 
+// tags: config, auth
+func TestConsoleBeyondLoopbackRequiresToken(t *testing.T) {
+	for address, allowed := range map[string]bool{"127.0.0.1:9090": true, "[::1]:9090": true, "localhost:9090": true, "0.0.0.0:9090": false, "[::]:9090": false, "192.0.2.1:9090": false} {
+		cfg := Default()
+		cfg.Server.AdminListen, cfg.Server.AdminTokenEnv = address, ""
+		if err := cfg.Validate(); (err == nil) != allowed {
+			t.Errorf("%s without a token: %v", address, err)
+		}
+		cfg.Server.AdminTokenEnv = "DBA_ADMIN_TOKEN"
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("%s with a token: %v", address, err)
+		}
+	}
+}
+
+// The configurations in the repository must load, and stay safe to start from.
+// tags: config
+func TestShippedConfigurationsAreValid(t *testing.T) {
+	for path, network := range map[string]bool{"accelerator.example.yaml": false, "deploy/accelerator.container.yaml": true} {
+		cfg, err := Load(LoadOptions{Path: filepath.Join("..", "..", filepath.FromSlash(path)), LookupEnv: func(string) (string, bool) { return "", false }})
+		if err != nil {
+			t.Errorf("%s: %v", path, err)
+			continue
+		}
+		if cfg.Server.MySQLMode != "pooled" || cfg.Server.AdminTokenEnv == "" || cfg.Limits.MaxUpstreamConnections > 100 {
+			t.Errorf("%s: mode=%s token=%q connections=%d", path, cfg.Server.MySQLMode, cfg.Server.AdminTokenEnv, cfg.Limits.MaxUpstreamConnections)
+		}
+		if local := isLoopbackAddress(cfg.Server.MySQLListen) && isLoopbackAddress(cfg.Server.AdminListen); local == network {
+			t.Errorf("%s: listens on %s and %s", path, cfg.Server.MySQLListen, cfg.Server.AdminListen)
+		}
+	}
+}
+
+// tags: config, secrets
 func TestSecretCannotBeFormattedOrMarshaled(t *testing.T) {
 	cfg := Default()
 	cfg.Upstream.Enabled = true
@@ -166,6 +209,7 @@ func TestSecretCannotBeFormattedOrMarshaled(t *testing.T) {
 	}
 }
 
+// tags: config, secrets, admin_api
 func TestAdminTokenIsResolvedAndRedacted(t *testing.T) {
 	cfg := Default()
 	cfg.Server.AdminTokenEnv = "DBA_ADMIN_TOKEN"
@@ -187,6 +231,7 @@ func TestAdminTokenIsResolvedAndRedacted(t *testing.T) {
 	}
 }
 
+// tags: config, secrets, admin_api
 func TestAdminTokenRejectsMissingOrShortValue(t *testing.T) {
 	cfg := Default()
 	cfg.Server.AdminTokenEnv = "DBA_ADMIN_TOKEN"
@@ -198,6 +243,7 @@ func TestAdminTokenRejectsMissingOrShortValue(t *testing.T) {
 	}
 }
 
+// tags: config, secrets
 func TestPooledClientCredentialIsSeparateAndRedacted(t *testing.T) {
 	cfg := Default()
 	cfg.Server.MySQLMode = "pooled"
@@ -229,6 +275,7 @@ func TestPooledClientCredentialIsSeparateAndRedacted(t *testing.T) {
 	}
 }
 
+// tags: config, secrets
 func TestEmptyPasswordRequiresExplicitOptIn(t *testing.T) {
 	cfg := Default()
 	cfg.Upstream.Enabled = true
@@ -246,6 +293,7 @@ func TestEmptyPasswordRequiresExplicitOptIn(t *testing.T) {
 	}
 }
 
+// tags: config, secrets
 func TestEnvironmentSecretsSupportMountedFilesAndDirectPrecedence(t *testing.T) {
 	cfg := Default()
 	cfg.Upstream.Enabled = true
@@ -272,6 +320,7 @@ func TestEnvironmentSecretsSupportMountedFilesAndDirectPrecedence(t *testing.T) 
 	}
 }
 
+// tags: config, secrets
 func TestEnvironmentSecretsReportUnreadableFile(t *testing.T) {
 	cfg := Default()
 	cfg.Upstream.Enabled = true
@@ -282,6 +331,7 @@ func TestEnvironmentSecretsReportUnreadableFile(t *testing.T) {
 	}
 }
 
+// tags: config
 func TestWriteDefaultRefusesOverwrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "accelerator.yaml")
 	if err := WriteDefault(path, false); err != nil {
@@ -299,8 +349,10 @@ func TestWriteDefaultRefusesOverwrite(t *testing.T) {
 	}
 }
 
+// tags: config, testkit
 func noEnvironment(string) (string, bool) { return "", false }
 
+// tags: config, testkit
 func writeTestFile(t *testing.T, path, body string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {

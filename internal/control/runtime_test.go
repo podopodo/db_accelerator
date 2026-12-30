@@ -15,6 +15,7 @@ import (
 	"github.com/podopodo/db_accelerator/internal/relay"
 )
 
+// tags: metrics, admin_api
 func TestRuntimeSnapshotTellsTransparentRelayTruth(t *testing.T) {
 	cfg := config.Default()
 	state := lifecycle.New(time.Now())
@@ -32,8 +33,10 @@ func TestRuntimeSnapshotTellsTransparentRelayTruth(t *testing.T) {
 
 type fixedRelay struct{ snapshot relay.Snapshot }
 
+// tags: metrics, admin_api
 func (f fixedRelay) Snapshot() relay.Snapshot { return f.snapshot }
 
+// tags: metrics, admin_api
 func TestRuntimeMapsPooledPressureAndCapability(t *testing.T) {
 	cfg := config.Default()
 	cfg.Server.MySQLMode = "pooled"
@@ -50,6 +53,7 @@ func TestRuntimeMapsPooledPressureAndCapability(t *testing.T) {
 	}
 }
 
+// tags: metrics, admin_api
 func TestAppHandlerServesStatusAndSecurityHeaders(t *testing.T) {
 	cfg := config.Default()
 	state := lifecycle.New(time.Now())
@@ -57,7 +61,7 @@ func TestAppHandlerServesStatusAndSecurityHeaders(t *testing.T) {
 	runtime.probe(context.Background())
 	handler := AppHandler(state, buildinfo.Current(), runtime, "")
 
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/status", nil)
+	request := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:9090/api/v1/status", nil)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK {

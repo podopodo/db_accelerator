@@ -17,6 +17,7 @@ import (
 	"github.com/podopodo/db_accelerator/internal/config"
 )
 
+// tags: upstream_probe
 func TestNewDoesNotExposePasswordOrDSN(t *testing.T) {
 	cfg := config.Default()
 	cfg.Upstream.Enabled = true
@@ -35,6 +36,7 @@ func TestNewDoesNotExposePasswordOrDSN(t *testing.T) {
 	}
 }
 
+// tags: upstream_probe
 func TestOpenReturnsFreshBoundedHandles(t *testing.T) {
 	cfg := config.Default()
 	cfg.Upstream.Enabled = true
@@ -65,6 +67,7 @@ func TestOpenReturnsFreshBoundedHandles(t *testing.T) {
 	}
 }
 
+// tags: upstream_probe
 func TestProbeClassifiesUnavailableServerWithoutSecretLeak(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -98,6 +101,7 @@ func TestProbeClassifiesUnavailableServerWithoutSecretLeak(t *testing.T) {
 	}
 }
 
+// tags: upstream_probe, tls
 func TestBuildTLSConfigModes(t *testing.T) {
 	cfg := config.Default().Upstream
 	for _, test := range []struct {
@@ -124,6 +128,7 @@ func TestBuildTLSConfigModes(t *testing.T) {
 	}
 }
 
+// tags: upstream_probe, tls
 func TestBuildTLSConfigRejectsBadCA(t *testing.T) {
 	cfg := config.Default().Upstream
 	cfg.TLSMode = "verify-full"
@@ -136,6 +141,7 @@ func TestBuildTLSConfigRejectsBadCA(t *testing.T) {
 	}
 }
 
+// tags: upstream_probe
 func TestClassifyStableKinds(t *testing.T) {
 	tests := []struct {
 		name string
@@ -145,6 +151,8 @@ func TestClassifyStableKinds(t *testing.T) {
 		{name: "deadline", err: context.DeadlineExceeded, kind: KindTimeout},
 		{name: "network", err: &net.DNSError{Err: "no such host", Name: "db.invalid"}, kind: KindNetwork},
 		{name: "network timeout", err: timeoutError{}, kind: KindTimeout},
+		{name: "login method", err: driver.ErrUnknownPlugin, kind: KindAuthentication},
+		{name: "full", err: &driver.MySQLError{Number: 1040, Message: "Too many connections"}, kind: KindFull},
 		{name: "auth", err: &driver.MySQLError{Number: 1045, Message: "access denied"}, kind: KindAuthentication},
 		{name: "server", err: &driver.MySQLError{Number: 1064, Message: "syntax"}, kind: KindServer},
 		{name: "tls", err: x509.UnknownAuthorityError{}, kind: KindTLS},
@@ -161,6 +169,7 @@ func TestClassifyStableKinds(t *testing.T) {
 	}
 }
 
+// tags: upstream_probe
 func TestDetectVendor(t *testing.T) {
 	for _, test := range []struct{ version, comment, want string }{
 		{"8.4.10", "MySQL Community Server - GPL", "mysql"},
@@ -168,12 +177,13 @@ func TestDetectVendor(t *testing.T) {
 		{"8.0.11-TiDB", "TiDB Server", "unsupported"},
 		{"unknown", "custom", "unsupported"},
 	} {
-		if got := detectVendor(test.version, test.comment); got != test.want {
-			t.Fatalf("detectVendor(%q, %q)=%q want %q", test.version, test.comment, got, test.want)
+		if got := DetectVendor(test.version, test.comment); got != test.want {
+			t.Fatalf("DetectVendor(%q, %q)=%q want %q", test.version, test.comment, got, test.want)
 		}
 	}
 }
 
+// tags: upstream_probe
 func TestBoundedContextKeepsEarlierDeadline(t *testing.T) {
 	parent, cancelParent := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancelParent()
@@ -188,8 +198,13 @@ func TestBoundedContextKeepsEarlierDeadline(t *testing.T) {
 
 type timeoutError struct{}
 
-func (timeoutError) Error() string   { return "timeout" }
-func (timeoutError) Timeout() bool   { return true }
+// tags: upstream_probe
+func (timeoutError) Error() string { return "timeout" }
+
+// tags: upstream_probe
+func (timeoutError) Timeout() bool { return true }
+
+// tags: upstream_probe
 func (timeoutError) Temporary() bool { return true }
 
 var _ net.Error = timeoutError{}

@@ -1,6 +1,7 @@
 package mysql
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
@@ -8,6 +9,7 @@ import (
 	"time"
 )
 
+// tags: client_protocol, admission
 func TestServerEchoAndShutdown(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -62,6 +64,7 @@ func TestServerEchoAndShutdown(t *testing.T) {
 	}
 }
 
+// tags: client_protocol, admission
 func TestServerRejectsConnectionBeyondLimit(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -105,8 +108,12 @@ func TestServerRejectsConnectionBeyondLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = second.SetReadDeadline(time.Now().Add(time.Second))
-	buffer := make([]byte, 1)
-	_, readErr := second.Read(buffer)
+	codec, _ := NewCodec(1024)
+	refusal, err := codec.ReadMessage(second)
+	if err != nil || refusal.Sequence != 0 || !bytes.Contains(refusal.Payload, []byte("Too many connections")) {
+		t.Fatalf("refusal = %q err=%v", refusal.Payload, err)
+	}
+	_, readErr := second.Read(make([]byte, 1))
 	_ = second.Close()
 	if readErr == nil {
 		t.Fatal("over-limit connection remained open")
@@ -126,6 +133,7 @@ func TestServerRejectsConnectionBeyondLimit(t *testing.T) {
 	}
 }
 
+// tags: client_protocol, admission
 func TestServerAppliesIdleReadDeadline(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

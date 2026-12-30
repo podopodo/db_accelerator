@@ -11,13 +11,12 @@ import (
 const (
 	ProtocolVersion10 = 10
 	DefaultCharsetID  = 45 // utf8mb4_general_ci
-	DefaultAuthPlugin = "caching_sha2_password"
+	DefaultAuthPlugin = CachingSHA2PasswordPlugin
 )
 
 var (
 	ErrMalformedHandshake    = errors.New("malformed mysql handshake response")
 	ErrUnsupportedCapability = errors.New("unsupported mysql capability")
-	ErrUnsupportedCharset    = errors.New("unsupported mysql client charset")
 )
 
 type HandshakeConfig struct {
@@ -30,6 +29,7 @@ type HandshakeConfig struct {
 	MaxAttributesBytes int
 }
 
+// tags: client_protocol
 func DefaultHandshakeConfig(connectionID uint32) HandshakeConfig {
 	return HandshakeConfig{
 		ServerVersion:      "DatabaseAccelerator-0.0.2",
@@ -47,6 +47,7 @@ type Handshake struct {
 	seed   [20]byte
 }
 
+// tags: client_protocol
 func NewHandshake(config HandshakeConfig) (*Handshake, error) {
 	if strings.ContainsRune(config.ServerVersion, 0) || config.ServerVersion == "" {
 		return nil, errors.New("mysql server version is invalid")
@@ -56,9 +57,6 @@ func NewHandshake(config HandshakeConfig) (*Handshake, error) {
 	}
 	if config.MaxAttributesBytes <= 0 {
 		return nil, errors.New("mysql max attributes bytes must be positive")
-	}
-	if !supportedCharset(config.CharsetID) {
-		return nil, ErrUnsupportedCharset
 	}
 	handshake := &Handshake{config: config}
 	if _, err := rand.Read(handshake.seed[:]); err != nil {
@@ -72,12 +70,14 @@ func NewHandshake(config HandshakeConfig) (*Handshake, error) {
 	return handshake, nil
 }
 
+// tags: client_protocol
 func (h *Handshake) Seed() []byte {
 	seed := make([]byte, len(h.seed))
 	copy(seed, h.seed[:])
 	return seed
 }
 
+// tags: client_protocol
 func (h *Handshake) GreetingPayload() []byte {
 	capabilities := uint32(h.config.Capabilities)
 	payload := make([]byte, 0, 96)
@@ -101,6 +101,7 @@ func (h *Handshake) GreetingPayload() []byte {
 }
 
 // SendGreeting writes the initial protocol-v10 greeting with packet sequence 0.
+// tags: client_protocol
 func (h *Handshake) SendGreeting(client *Client) error {
 	if client == nil {
 		return errors.New("mysql client is required")
@@ -117,10 +118,12 @@ func (h *Handshake) SendGreeting(client *Client) error {
 
 // ReadResponse reads the first client handshake response. TLS upgrade is
 // recognized but completed by the later TLS/authentication task.
+// tags: client_protocol
 func (h *Handshake) ReadResponse(client *Client) (HandshakeResponse, error) {
 	return h.ReadResponseSequence(client, 1)
 }
 
+// tags: client_protocol
 func (h *Handshake) ReadResponseSequence(client *Client, expected uint8) (HandshakeResponse, error) {
 	if client == nil {
 		return HandshakeResponse{}, errors.New("mysql client is required")
@@ -148,6 +151,7 @@ type HandshakeResponse struct {
 	WantsTLS           bool
 }
 
+// tags: client_protocol
 func (h *Handshake) ParseResponse(payload []byte) (HandshakeResponse, error) {
 	if len(payload) < 32 {
 		return HandshakeResponse{}, ErrMalformedHandshake
@@ -166,7 +170,7 @@ func (h *Handshake) ParseResponse(payload []byte) (HandshakeResponse, error) {
 	if !ok || !cursor.skip(23) {
 		return HandshakeResponse{}, ErrMalformedHandshake
 	}
-	if err := h.validateCapabilities(clientCapabilities, charset); err != nil {
+	if err := validateCapabilities(clientCapabilities); err != nil {
 		return HandshakeResponse{}, err
 	}
 	response := HandshakeResponse{
@@ -255,35 +259,79 @@ func (h *Handshake) ParseResponse(payload []byte) (HandshakeResponse, error) {
 	return response, nil
 }
 
-func (h *Handshake) validateCapabilities(client Capability, charset byte) error {
-	required := ClientProtocol41 | ClientSecureConnection | ClientPluginAuth
+// validateCapabilities refuses only what the protocol cannot work with. Other
+// flags the server did not offer are ignored, as MySQL does: common drivers
+// announce optional flags without checking the greeting.
+// tags: client_protocol, auth
+func validateCapabilities(client Capability) error {
+	required := ClientProtocol41 | ClientSecureConnection
 	if client&required != required {
 		return fmt.Errorf("%w: required protocol flags", ErrUnsupportedCapability)
 	}
 	if client&(ClientCompress|ClientZstdCompressionAlgorithm) != 0 {
 		return fmt.Errorf("%w: compression", ErrUnsupportedCapability)
 	}
-	unsupported := client &^ h.config.Capabilities
-	permittedClientOnly := ClientSSL | ClientFoundRows | ClientLocalFiles | ClientMultiStatements | ClientMultiResults | ClientPSMultiResults | ClientSessionTrack | ClientRememberOptions
-	if unsupported&^permittedClientOnly != 0 {
-		return fmt.Errorf("%w: unknown requested flag 0x%08x", ErrUnsupportedCapability, uint32(unsupported&^permittedClientOnly))
-	}
-	if !supportedCharset(charset) {
-		return ErrUnsupportedCharset
-	}
 	return nil
 }
 
-func supportedCharset(charset byte) bool {
-	switch charset {
-	case 8, 33, 45, 46, 224, 255:
-		return true
-	default:
-		return false
+// ParseChangeUser reads COM_CHANGE_USER, which repeats the login on an open
+// connection. negotiated is the capability set of the first login.
+// tags: client_protocol, auth
+func (h *Handshake) ParseChangeUser(payload []byte, negotiated Capability) (HandshakeResponse, error) {
+	response := HandshakeResponse{ClientCapabilities: negotiated, Negotiated: negotiated, CharsetID: h.config.CharsetID, AuthPlugin: h.config.AuthPlugin}
+	cursor := newByteCursor(payload)
+	var ok bool
+	if !cursor.skip(1) {
+		return response, ErrMalformedHandshake
 	}
+	if response.Username, ok = cursor.nullTerminated(); !ok {
+		return response, ErrMalformedHandshake
+	}
+	length, ok := cursor.byte()
+	if !ok {
+		return response, ErrMalformedHandshake
+	}
+	token, ok := cursor.bytes(int(length))
+	if !ok {
+		return response, ErrMalformedHandshake
+	}
+	response.AuthResponse = append([]byte(nil), token...)
+	if response.Database, ok = cursor.nullTerminated(); !ok {
+		return response, ErrMalformedHandshake
+	}
+	// The rest is optional: charset, plugin, attributes.
+	if charset, ok := cursor.bytes(2); ok && charset[1] == 0 {
+		response.CharsetID = charset[0]
+	}
+	if plugin, ok := cursor.nullTerminated(); ok && negotiated&ClientPluginAuth != 0 && plugin != "" {
+		response.AuthPlugin = plugin
+	}
+	return response, nil
+}
+
+// SwitchAuth asks the client to answer the same challenge with another plugin.
+// It returns the token and the sequence id for the next server packet.
+// tags: client_protocol, auth
+func (h *Handshake) SwitchAuth(client *Client, sequence uint8, plugin string) ([]byte, uint8, error) {
+	payload := appendNullTerminated([]byte{0xfe}, plugin)
+	payload = append(payload, h.seed[:]...)
+	payload = append(payload, 0)
+	next, err := client.WriteMessage(sequence, payload)
+	if err != nil {
+		return nil, next, err
+	}
+	message, err := client.ReadMessage()
+	if err != nil {
+		return nil, next, err
+	}
+	if message.Sequence != next {
+		return nil, next, fmt.Errorf("%w: auth switch got %d want %d", ErrSequence, message.Sequence, next)
+	}
+	return message.Payload, message.NextSequence, nil
 }
 
 // SafeConnectionAttributes returns only bounded operational attributes.
+// tags: client_protocol
 func SafeConnectionAttributes(attributes map[string]string) map[string]string {
 	allowed := map[string]struct{}{
 		"_client_name":    {},
@@ -304,6 +352,7 @@ func SafeConnectionAttributes(attributes map[string]string) map[string]string {
 	return result
 }
 
+// tags: client_protocol
 func appendNullTerminated(target []byte, value string) []byte {
 	target = append(target, value...)
 	return append(target, 0)
@@ -314,10 +363,13 @@ type byteCursor struct {
 	offset int
 }
 
+// tags: client_protocol
 func newByteCursor(data []byte) *byteCursor { return &byteCursor{data: data} }
 
+// tags: client_protocol
 func (c *byteCursor) remaining() int { return len(c.data) - c.offset }
 
+// tags: client_protocol
 func (c *byteCursor) skip(length int) bool {
 	if length < 0 || length > c.remaining() {
 		return false
@@ -326,6 +378,7 @@ func (c *byteCursor) skip(length int) bool {
 	return true
 }
 
+// tags: client_protocol
 func (c *byteCursor) byte() (byte, bool) {
 	if c.remaining() < 1 {
 		return 0, false
@@ -335,6 +388,7 @@ func (c *byteCursor) byte() (byte, bool) {
 	return value, true
 }
 
+// tags: client_protocol
 func (c *byteCursor) uint32() (uint32, bool) {
 	if c.remaining() < 4 {
 		return 0, false
@@ -344,6 +398,7 @@ func (c *byteCursor) uint32() (uint32, bool) {
 	return value, true
 }
 
+// tags: client_protocol
 func (c *byteCursor) bytes(length int) ([]byte, bool) {
 	if length < 0 || length > c.remaining() {
 		return nil, false
@@ -353,6 +408,7 @@ func (c *byteCursor) bytes(length int) ([]byte, bool) {
 	return value, true
 }
 
+// tags: client_protocol
 func (c *byteCursor) nullTerminated() (string, bool) {
 	for index := c.offset; index < len(c.data); index++ {
 		if c.data[index] == 0 {
@@ -364,6 +420,7 @@ func (c *byteCursor) nullTerminated() (string, bool) {
 	return "", false
 }
 
+// tags: client_protocol
 func (c *byteCursor) lenEncodedBytes() ([]byte, error) {
 	length, err := c.lenEncodedInt()
 	if err != nil {
@@ -379,6 +436,7 @@ func (c *byteCursor) lenEncodedBytes() ([]byte, error) {
 	return value, nil
 }
 
+// tags: client_protocol
 func (c *byteCursor) lenEncodedInt() (uint64, error) {
 	first, ok := c.byte()
 	if !ok {

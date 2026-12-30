@@ -15,14 +15,19 @@ type Secret struct {
 	value string
 }
 
-func (s Secret) String() string   { return redacted }
+// tags: config, secrets
+func (s Secret) String() string { return redacted }
+
+// tags: config, secrets
 func (s Secret) GoString() string { return redacted }
 
+// tags: config, secrets
 func (s Secret) MarshalJSON() ([]byte, error) {
 	return json.Marshal(redacted)
 }
 
 // Reveal returns the secret only to code that explicitly asks for it.
+// tags: config, secrets
 func (s Secret) Reveal() string { return s.value }
 
 // Secrets are resolved independently from printable Config.
@@ -32,13 +37,17 @@ type Secrets struct {
 	AdminToken       Secret
 }
 
-func (s Secrets) String() string   { return redacted }
+// tags: config, secrets
+func (s Secrets) String() string { return redacted }
+
+// tags: config, secrets
 func (s Secrets) GoString() string { return redacted }
 
 // ResolveSecrets reads configured secret references without placing their
 // values in the printable Config tree.
+// tags: config, secrets
 func ResolveSecrets(cfg Config, lookup func(string) (string, bool)) (Secrets, error) {
-	clientAuthentication := strings.EqualFold(cfg.Server.MySQLMode, "pooled")
+	clientAuthentication := cfg.Upstream.Enabled && strings.EqualFold(cfg.Server.MySQLMode, "pooled")
 	if lookup == nil && (cfg.Upstream.Enabled || clientAuthentication || strings.TrimSpace(cfg.Server.AdminTokenEnv) != "") {
 		return Secrets{}, errors.New("secret lookup is required")
 	}
@@ -85,6 +94,7 @@ func ResolveSecrets(cfg Config, lookup func(string) (string, bool)) (Secrets, er
 // ResolveEnvironmentSecrets supports both NAME and NAME_FILE. Direct values
 // win. File references make container secret mounts usable without exposing
 // credentials in process environment values.
+// tags: config, secrets
 func ResolveEnvironmentSecrets(cfg Config) (Secrets, error) {
 	var lookupErr error
 	lookup := func(name string) (string, bool) {

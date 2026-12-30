@@ -1,4 +1,4 @@
-// Package ui embeds the operations cockpit into the Go binary.
+// Package ui embeds the operations console into the Go binary.
 package ui
 
 import (
@@ -11,6 +11,7 @@ import (
 //go:embed assets/*
 var embedded embed.FS
 
+// tags: console_ui
 func Handler() http.Handler {
 	content, err := fs.Sub(embedded, "assets")
 	if err != nil {

@@ -20,14 +20,20 @@ type clientCertificateStore struct {
 	notAfter time.Time
 }
 
+// tags: tls, server_boot
 func newClientTLS(server config.ServerConfig) (*tls.Config, *clientCertificateStore, error) {
+	return newClientTLSWithClock(server, time.Now)
+}
+
+// tags: tls, server_boot
+func newClientTLSWithClock(server config.ServerConfig, now func() time.Time) (*tls.Config, *clientCertificateStore, error) {
 	if server.MySQLTLSMode == "disabled" {
 		return nil, nil, nil
 	}
 	if server.MySQLTLSMode != "required" {
 		return nil, nil, fmt.Errorf("unsupported client TLS mode %q", server.MySQLTLSMode)
 	}
-	store := &clientCertificateStore{certFile: server.MySQLTLSCertFile, keyFile: server.MySQLTLSKeyFile, now: time.Now}
+	store := &clientCertificateStore{certFile: server.MySQLTLSCertFile, keyFile: server.MySQLTLSKeyFile, now: now}
 	if _, err := store.load(); err != nil {
 		return nil, nil, err
 	}
@@ -38,10 +44,12 @@ func newClientTLS(server config.ServerConfig) (*tls.Config, *clientCertificateSt
 	return configuration, store, nil
 }
 
+// tags: tls
 func (s *clientCertificateStore) getCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 	return s.load()
 }
 
+// tags: tls
 func (s *clientCertificateStore) load() (*tls.Certificate, error) {
 	certificate, err := tls.LoadX509KeyPair(s.certFile, s.keyFile)
 	if err != nil {
@@ -68,6 +76,7 @@ func (s *clientCertificateStore) load() (*tls.Certificate, error) {
 	return &certificate, nil
 }
 
+// tags: tls
 func (s *clientCertificateStore) expiry() *time.Time {
 	if s == nil {
 		return nil

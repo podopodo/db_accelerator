@@ -10,6 +10,7 @@ import (
 	"time"
 )
 
+// tags: client_protocol
 func TestGreetingPayload(t *testing.T) {
 	config := DefaultHandshakeConfig(42)
 	handshake, err := NewHandshake(config)
@@ -31,6 +32,7 @@ func TestGreetingPayload(t *testing.T) {
 	}
 }
 
+// tags: client_protocol
 func TestHandshakeGreetingAndResponseExchange(t *testing.T) {
 	serverConnection, clientConnection := net.Pipe()
 	defer serverConnection.Close()
@@ -79,6 +81,7 @@ func TestHandshakeGreetingAndResponseExchange(t *testing.T) {
 	}
 }
 
+// tags: client_protocol
 func TestParseHandshakeResponse(t *testing.T) {
 	config := DefaultHandshakeConfig(1)
 	handshake, _ := NewHandshake(config)
@@ -106,6 +109,7 @@ func TestParseHandshakeResponse(t *testing.T) {
 	}
 }
 
+// tags: client_protocol, tls
 func TestParseTLSRequest(t *testing.T) {
 	config := DefaultHandshakeConfig(1)
 	config.Capabilities |= ClientSSL
@@ -122,6 +126,7 @@ func TestParseTLSRequest(t *testing.T) {
 	}
 }
 
+// tags: client_protocol
 func TestParseRejectsUnsupportedCompression(t *testing.T) {
 	handshake, _ := NewHandshake(DefaultHandshakeConfig(1))
 	payload := buildHandshakeResponse(DefaultServerCapabilities|ClientCompress, 45, "user", nil, "", DefaultAuthPlugin, nil)
@@ -131,6 +136,7 @@ func TestParseRejectsUnsupportedCompression(t *testing.T) {
 	}
 }
 
+// tags: client_protocol
 func TestParseDoesNotNegotiateClientOnlyMultiStatements(t *testing.T) {
 	config := DefaultHandshakeConfig(7)
 	config.Capabilities &^= ClientMultiStatements
@@ -148,26 +154,35 @@ func TestParseDoesNotNegotiateClientOnlyMultiStatements(t *testing.T) {
 	}
 }
 
-func TestParseRejectsUnknownCapability(t *testing.T) {
+// Node mysql2 and others send flags such as IGNORE_SPACE, ODBC or
+// SSL_VERIFY_SERVER_CERT without checking whether the server offered them.
+// tags: client_protocol, auth
+func TestParseIgnoresFlagsTheServerDidNotOffer(t *testing.T) {
 	handshake, _ := NewHandshake(DefaultHandshakeConfig(1))
-	payload := buildHandshakeResponse(DefaultServerCapabilities|Capability(1<<30), 45, "user", nil, "", DefaultAuthPlugin, nil)
-	_, err := handshake.ParseResponse(payload)
-	if !errors.Is(err, ErrUnsupportedCapability) {
-		t.Fatalf("error = %v", err)
+	extra := Capability(1<<30) | ClientIgnoreSpace | Capability(1<<6)
+	payload := buildHandshakeResponse(DefaultServerCapabilities|extra, 45, "user", nil, "", DefaultAuthPlugin, nil)
+	response, err := handshake.ParseResponse(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.Negotiated&extra != 0 || response.ClientCapabilities&ClientIgnoreSpace == 0 {
+		t.Fatalf("negotiated=%x client=%x", response.Negotiated, response.ClientCapabilities)
 	}
 }
 
-func TestParseRejectsUnsupportedCharsetAndMalformedPayload(t *testing.T) {
+// tags: client_protocol, auth
+func TestParseKeepsClientCharsetAndRejectsMalformedPayload(t *testing.T) {
 	handshake, _ := NewHandshake(DefaultHandshakeConfig(1))
-	payload := buildHandshakeResponse(DefaultServerCapabilities, 1, "user", nil, "", DefaultAuthPlugin, nil)
-	if _, err := handshake.ParseResponse(payload); !errors.Is(err, ErrUnsupportedCharset) {
-		t.Fatalf("charset error = %v", err)
+	payload := buildHandshakeResponse(DefaultServerCapabilities, 8, "user", nil, "", DefaultAuthPlugin, nil)
+	if response, err := handshake.ParseResponse(payload); err != nil || response.CharsetID != 8 {
+		t.Fatalf("charset = %d err=%v", response.CharsetID, err)
 	}
 	if _, err := handshake.ParseResponse([]byte{1, 2, 3}); !errors.Is(err, ErrMalformedHandshake) {
 		t.Fatalf("malformed error = %v", err)
 	}
 }
 
+// tags: client_protocol
 func TestParseRejectsOversizedAttributes(t *testing.T) {
 	config := DefaultHandshakeConfig(1)
 	config.MaxAttributesBytes = 4
@@ -178,6 +193,7 @@ func TestParseRejectsOversizedAttributes(t *testing.T) {
 	}
 }
 
+// tags: client_protocol
 func FuzzParseHandshakeResponse(f *testing.F) {
 	handshake, _ := NewHandshake(DefaultHandshakeConfig(1))
 	f.Add([]byte{1, 2, 3})
@@ -187,6 +203,7 @@ func FuzzParseHandshakeResponse(f *testing.F) {
 	})
 }
 
+// tags: client_protocol
 func buildHandshakeResponse(capabilities Capability, charset byte, username string, auth []byte, database, plugin string, attributes map[string]string) []byte {
 	payload := make([]byte, 32)
 	binary.LittleEndian.PutUint32(payload, uint32(capabilities))
@@ -211,6 +228,7 @@ func buildHandshakeResponse(capabilities Capability, charset byte, username stri
 	return payload
 }
 
+// tags: client_protocol
 func appendLenEncoded(target, value []byte) []byte {
 	if len(value) >= 0xfb {
 		panic("test helper only supports short values")

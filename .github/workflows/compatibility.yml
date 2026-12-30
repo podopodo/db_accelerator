@@ -21,6 +21,14 @@ jobs:
             image: mysql:8.4
             prefix: DBA_TEST_MYSQL
             health_cmd: mysqladmin ping -h 127.0.0.1 -pdba-ci-only-password
+          - name: MySQL 8.0
+            image: mysql:8.0
+            prefix: DBA_TEST_MYSQL
+            health_cmd: mysqladmin ping -h 127.0.0.1 -pdba-ci-only-password
+          - name: MariaDB 10.11
+            image: mariadb:10.11
+            prefix: DBA_TEST_MARIADB
+            health_cmd: mariadb-admin ping -h 127.0.0.1 -pdba-ci-only-password
           - name: MariaDB 11.4
             image: mariadb:11.4
             prefix: DBA_TEST_MARIADB
@@ -58,10 +66,23 @@ jobs:
           DBA_TEST_MARIADB_PASSWORD: dba-ci-only-password
         run: |
           set -o pipefail
-          go test ./internal/upstream ./internal/relay ./internal/gateway -run TestIntegration -count=1 -v 2>&1 | tee compatibility.log
+          go test ./internal/upstream ./internal/relay ./internal/wire ./internal/gateway -run TestIntegration -count=1 -v 2>&1 | tee compatibility.log
+      - name: Soak with injected faults
+        env:
+          DBA_TEST_SERVER_PREFIX: ${{ matrix.prefix }}
+          DBA_TEST_SOAK: 2m
+          DBA_TEST_MYSQL_HOST: 127.0.0.1
+          DBA_TEST_MYSQL_PORT: "3306"
+          DBA_TEST_MYSQL_USER: root
+          DBA_TEST_MYSQL_PASSWORD: dba-ci-only-password
+          DBA_TEST_MARIADB_HOST: 127.0.0.1
+          DBA_TEST_MARIADB_PORT: "3306"
+          DBA_TEST_MARIADB_USER: root
+          DBA_TEST_MARIADB_PASSWORD: dba-ci-only-password
+        run: go test -race ./internal/gateway -run TestIntegrationSoak -count=1 -timeout 10m
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: compatibility-${{ matrix.prefix }}
+          name: compatibility-${{ matrix.name }}
           path: compatibility.log
           if-no-files-found: error

@@ -16,13 +16,17 @@ Physical authenticated connection from accelerator to MySQL or MariaDB.
 
 Complete permission and session boundary used to decide which upstream connections may be reused together.
 
-## Pin
+## Held connection
 
-Exclusive binding of one logical session to one upstream connection. Transactions and non-replayable session state require pinning.
+A connection that one client keeps because of an open transaction or other state that only this connection has. Older documents and some metric names call this a pin.
 
-## Pin reason
+## Statement shape
 
-Stable, redacted explanation for why a session cannot multiplex.
+A statement with every value replaced by `?`. Statistics count statements of the same shape together.
+
+## Waiting statement
+
+A statement that has not been sent yet because every database connection is busy.
 
 ## Admission
 

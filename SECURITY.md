@@ -1,10 +1,10 @@
 # Security policy
 
-## Experimental status
+## Beta status
 
-Database Accelerator is experimental pre-alpha software. No release is currently supported for production use. Do not place it in front of production, financial, regulated, safety-critical, or irreplaceable data.
+Database Accelerator is beta software. It passes its correctness, failure and driver tests, but it has little history in production. Test it with a copy of your application first. Do not place it in front of financial, regulated, safety-critical, or irreplaceable data.
 
-The project is specifically intended to handle database credentials, SQL traffic, transactions, and eventually cached query results. A defect can expose credentials, return incorrect results, weaken isolation, lose availability, or contribute to data loss. Treat every build as untrusted until you have reviewed and tested it for your environment.
+The project handles database credentials, SQL traffic, transactions, and later perhaps cached query results. A defect can expose credentials, return incorrect results, weaken isolation, lose availability, or contribute to data loss. Treat every build as untrusted until you have reviewed and tested it for your environment.
 
 ## Reporting a vulnerability
 
@@ -31,9 +31,9 @@ Please avoid public disclosure until a fix or mitigation is available, but under
 - Only explicit, tested MySQL and MariaDB versions may be treated as compatible.
 - TLS verification must be configured for non-local upstream connections.
 - Pooled mode can require client-to-accelerator TLS 1.2+ using a certificate/key pair that is reloaded for each new handshake. Without required TLS, the SQL listener is restricted to loopback unless `mysql_allow_insecure_network` explicitly acknowledges a protected private boundary.
-- Pooled mode accepts one separately configured accelerator-side client identity, maps it to one upstream identity, and supports a conservative text-protocol subset. Applications must never receive the upstream password. Unsupported commands fail closed.
+- Pooled mode accepts one separately configured accelerator-side client identity and maps it to one upstream identity. Applications must never receive the upstream password. Unknown and unsupported commands are refused.
 - Passwordless database access is a local-development exception requiring explicit opt-in.
-- The admin API and GUI support one configured admin token, an HTTP-only same-site session cookie, and basic login throttling. HTTP transport TLS, RBAC, audit, account recovery, and distributed rate limiting are not implemented; keep the listener private.
+- The admin API and GUI support one configured admin token, which is required unless they listen on loopback, an HTTP-only same-site session cookie, and basic login throttling. HTTP transport TLS, RBAC, audit, account recovery, and distributed rate limiting are not implemented; keep the listener private.
 - Logs and diagnostics must not contain credentials, SQL values, or row data by default.
 - The accelerator must never claim a write succeeded before the upstream database confirms it.
 
