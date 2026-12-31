@@ -18,6 +18,8 @@ The pooled gateway was rebuilt. Applications can now use it unchanged.
 - Logins fail while the database is unreachable or out of connections, as they do without the accelerator. Before, the login worked and the first statement failed, and WordPress then sent visitors to its installation page.
 - `SELECT FOUND_ROWS()` works as a prepared statement, as PHP sends it.
 - Answers that MariaDB does not give itself carry its status flag for `ANSI_QUOTES`.
+- A prepared statement keeps the schema, `sql_mode` and character set it was prepared with. After `USE`, it could run on the tables of the new schema.
+- After `DROP DATABASE` of the current schema, a client can go on, for example with `CREATE DATABASE`. Every statement failed until it selected another schema.
 - All long parameter data of a client counts towards one limit of 64 MiB.
 
 ### Added

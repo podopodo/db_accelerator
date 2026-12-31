@@ -393,6 +393,7 @@ func (s *session) follow(ctx context.Context, r *request, summary wire.Summary) 
 	if statement.Pin != sqlscan.PinNone && s.pinned == "" {
 		s.pinned = string(statement.Pin)
 	}
+	s.untracked = s.untracked || changesTextUnseen(statement, r.query)
 	if summary.LastInsertID != 0 || statement.SetsInsertID || statement.Kind == sqlscan.KindCall ||
 		(summary.Err != nil && statement.Kind == sqlscan.KindWrite) {
 		s.insertDirty, s.insertUnread = true, true
@@ -424,6 +425,7 @@ func (s *session) follow(ctx context.Context, r *request, summary wire.Summary) 
 		}
 	case sqlscan.KindUse:
 		setting := []sqlscan.Setting{databaseSetting(statement.Database)}
+		s.noSchema = false
 		s.applySettings(setting)
 		s.service.recordSettings(s.conn, s.settings)
 		s.service.settings.remember(setting)
@@ -435,13 +437,39 @@ func (s *session) follow(ctx context.Context, r *request, summary wire.Summary) 
 		s.tableLock = false
 	case sqlscan.KindDDL:
 		if strings.Contains(strings.ToLower(r.query), "drop") {
-			// Dropping the current schema leaves the connection without one.
 			s.resetOnRelease = true
+			// A warning says that there was nothing to drop. Asking would lose it.
+			if summary.Warnings == 0 && s.mayDropSchema(r.query) {
+				s.checkSchema(ctx)
+			}
 		}
 	}
 	if statement.CalcFoundRows {
 		s.foundRowsPending = true
 	}
+}
+
+// changesTextUnseen reports a statement that may change sql_mode or a character
+// set in a way that the settings of the session do not show. The client keeps
+// its connection after each of them.
+// tags: session_settings, prepared_statements
+func changesTextUnseen(statement sqlscan.Statement, query string) bool {
+	switch statement.Pin {
+	case sqlscan.PinStoredCode, sqlscan.PinSQLPrepare:
+		return true
+	case sqlscan.PinNone:
+		return false
+	}
+	if statement.Kind != sqlscan.KindSet {
+		return false
+	}
+	query = strings.ToLower(query)
+	for _, word := range []string{"sql_mode", "char", "names", "collation"} {
+		if strings.Contains(query, word) {
+			return true
+		}
+	}
+	return false
 }
 
 // applySettings changes the session's settings and how its SQL is read. It
@@ -475,6 +503,48 @@ func (s *session) useSQLMode(mode string) {
 	}
 	if s.options.ANSIQuotes && s.facts.mariaDB {
 		s.status |= protocol.ServerStatusANSIQuotes
+	}
+}
+
+// mayDropSchema reports that a DROP names the current schema. Asking after every
+// DROP would change what ROW_COUNT() tells the client.
+// tags: session_settings
+func (s *session) mayDropSchema(query string) bool {
+	current, selected := s.settings.entry("database")
+	if !selected {
+		return false
+	}
+	query = strings.ToLower(query)
+	if !strings.Contains(query, "database") && !strings.Contains(query, "schema") {
+		return false
+	}
+	name := strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(current.SQL, "USE `"), "`"))
+	for _, char := range []byte(name) {
+		if char >= 0x80 || char == '`' || char == '"' {
+			return true // the query may write it in another way
+		}
+	}
+	return strings.Contains(query, name)
+}
+
+// checkSchema finds out whether a statement has dropped the current schema. Then
+// none is selected, which no SET or USE can do on another connection. The client
+// keeps this one until it selects a schema again.
+// tags: session_settings
+func (s *session) checkSchema(ctx context.Context) {
+	control, cancel := context.WithTimeout(ctx, s.service.timeouts.control)
+	defer cancel()
+	rows, err := s.conn.Link.QueryRows(control, "SELECT DATABASE()", 1)
+	if err != nil || len(rows) != 1 || len(rows[0]) != 1 {
+		s.noSchema = true       // perhaps, and no other connection can do for it
+		_ = s.conn.Link.Close() // so settle ends the session
+		return
+	}
+	if rows[0][0] == nil {
+		s.noSchema = true
+		s.settings = s.settings.without("database")
+		s.service.recordSettings(s.conn, s.settings)
+		stateOf(s.conn).schema = false
 	}
 }
 

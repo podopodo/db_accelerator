@@ -4,6 +4,9 @@ import (
 	"container/list"
 	"context"
 	"encoding/binary"
+	"errors"
+	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -33,6 +36,9 @@ type clientStatement struct {
 	id         uint32
 	query      string
 	statement  sqlscan.Statement
+	settings   profile // of the session at PREPARE; they decide what the text means
+	own        bool    // settings may not show everything, so only upstreamID has this meaning
+	upstreamID uint32  // on the connection the client keeps, if own is set
 	digest     string
 	parameters int
 	columns    int
@@ -58,7 +64,7 @@ func (s *session) prepare(ctx context.Context, payload []byte) error {
 		return s.refuse("prepared_limit", 1461, "42000", "Can't create more prepared statements on this connection; close unused ones")
 	}
 	s.lastStatement = nil
-	created := &clientStatement{id: s.nextStatementID(), query: query, statement: statement}
+	created := &clientStatement{id: s.nextStatementID(), query: query, statement: statement, settings: s.settings, own: s.untracked}
 	key := s.preparedKey(query)
 	if key != "" {
 		if answer := s.service.prepared.find(key, time.Now()); answer != nil {
@@ -115,8 +121,8 @@ func (s *session) answerPrepare(created *clientStatement, answer *storedAnswer) 
 func (s *session) checkPreparedAnswer(executed *clientStatement, summary wire.Summary) {
 	changed := executed.columns > 0 && summary.ResultSets > 0 && summary.ResultColumns != uint64(executed.columns) ||
 		summary.Err != nil && strings.HasPrefix(summary.Err.State, "42") // unknown table or column, no access
-	if key := s.preparedKey(executed.query); changed && key != "" {
-		s.service.prepared.drop(key)
+	if changed {
+		s.service.prepared.drop(executed.settings.key + "\x00" + executed.query)
 	}
 }
 
@@ -229,6 +235,9 @@ func (s *session) dropLongData(statement *clientStatement) {
 // tags: prepared_statements
 func (s *session) closeStatement(body []byte) {
 	if found, ok := s.find(body); ok {
+		if found.own && s.conn != nil {
+			s.closeUpstream(found.upstreamID)
+		}
 		s.dropLongData(found)
 		s.statementBytes -= len(found.query)
 		delete(s.statements, found.id)
@@ -253,7 +262,11 @@ func (s *session) resetStatement(body []byte) error {
 func (s *session) registerStatement(created *clientStatement, summary wire.Summary) {
 	created.parameters, created.columns = int(summary.Parameters), int(summary.Columns)
 	s.adoptStatement(created)
-	s.cacheUpstreamStatement(created.query, summary.StatementID)
+	if created.own {
+		created.upstreamID = summary.StatementID
+		return
+	}
+	s.cacheUpstreamStatement(statementKey(created.settings, created.query), summary.StatementID)
 }
 
 // tags: prepared_statements
@@ -264,18 +277,27 @@ func (s *session) adoptStatement(created *clientStatement) {
 }
 
 // tags: prepared_statements
-func (s *session) cacheUpstreamStatement(query string, id uint32) {
-	for _, stale := range stateOf(s.conn).prepared.add(statementKey(s.conn, query), id) {
-		command := binary.LittleEndian.AppendUint32([]byte{protocol.CommandStmtClose}, stale)
-		if s.conn.Link.WriteCommandNoReply(command, s.service.timeouts.write) != nil {
-			return // the connection is broken now; settle handles it
-		}
+func (s *session) cacheUpstreamStatement(key string, id uint32) {
+	for _, stale := range stateOf(s.conn).prepared.add(key, id) {
+		s.closeUpstream(stale)
 	}
+}
+
+// closeUpstream closes a statement on the leased connection. If that breaks the
+// connection, the next command finds out.
+// tags: prepared_statements
+func (s *session) closeUpstream(id uint32) {
+	command := binary.LittleEndian.AppendUint32([]byte{protocol.CommandStmtClose}, id)
+	_ = s.conn.Link.WriteCommandNoReply(command, s.service.timeouts.write)
 }
 
 // The meaning of a statement depends on the settings it was prepared under.
 // tags: prepared_statements
-func statementKey(conn *databaseConn, query string) string { return conn.Profile + "\x00" + query }
+func statementKey(settings profile, query string) string { return settings.key + "\x00" + query }
+
+// asksOnlyForState matches statements about the one before. Their text means the
+// same under all settings.
+var asksOnlyForState = regexp.MustCompile("(?i)^\\s*select\\s+(found_rows\\s*\\(\\s*\\)|row_count\\s*\\(\\s*\\)|@@(session\\.|local\\.)?(warning|error)_count)(\\s+(as\\s+)?`?\\w+`?)?\\s*;?\\s*$")
 
 // bindStatement points an EXECUTE at the statement on the leased connection and
 // delivers long parameter data. A server error means the statement no longer
@@ -286,27 +308,13 @@ func (s *session) bindStatement(ctx context.Context, r *request) (*wire.ServerEr
 		return nil, nil
 	}
 	link := s.conn.Link
-	id, known := stateOf(s.conn).prepared.get(statementKey(s.conn, r.prepared.query))
-	if !known {
-		command := append([]byte{protocol.CommandStmtPrepare}, r.prepared.query...)
-		if err := link.WriteCommand(command, s.service.timeouts.write); err != nil {
-			return nil, err
+	id := r.prepared.upstreamID
+	if !r.prepared.own {
+		var refused *wire.ServerError
+		var err error
+		if id, refused, err = s.sharedStatement(ctx, r.prepared); err != nil || refused != nil {
+			return refused, err
 		}
-		if err := s.await(ctx, sqlscan.KindRead); err != nil {
-			return nil, err
-		}
-		summary, err := link.Forward(nil, wire.ShapePrepare, 1, s.service.timeouts.read, nil)
-		if err != nil {
-			return nil, err
-		}
-		if summary.Err != nil {
-			return summary.Err, nil
-		}
-		if int(summary.Parameters) != r.prepared.parameters {
-			return &wire.ServerError{Code: 1210, State: "HY000", Message: "Incorrect arguments to mysqld_stmt_execute"}, nil
-		}
-		id = summary.StatementID
-		s.cacheUpstreamStatement(r.prepared.query, id)
 	}
 	for _, piece := range r.prepared.longData {
 		binary.LittleEndian.PutUint32(piece[1:], id)
@@ -316,6 +324,137 @@ func (s *session) bindStatement(ctx context.Context, r *request) (*wire.ServerEr
 	}
 	binary.LittleEndian.PutUint32(r.payload[1:], id)
 	return nil, nil
+}
+
+// sharedStatement returns the id of a statement on the leased connection, where
+// any client with the same settings may have prepared it before.
+// tags: prepared_statements
+func (s *session) sharedStatement(ctx context.Context, statement *clientStatement) (uint32, *wire.ServerError, error) {
+	settings := s.settings.readingAs(statement.settings)
+	key := statementKey(settings, statement.query)
+	if id, known := stateOf(s.conn).prepared.get(key); known {
+		return id, nil, nil
+	}
+	prepare := s.prepareUpstream
+	if settings.key != s.settings.key || s.untracked {
+		prepare = s.prepareAsBefore
+		// Changing settings first would make FOUND_ROWS() and the like forget
+		// what the client asks for.
+		if reads := statement.statement; reads.ReadsFoundRows || reads.ReadsRowCount || reads.ReadsWarnings {
+			if !asksOnlyForState.MatchString(statement.query) {
+				return 0, &wire.ServerError{Code: 1235, State: "42000", Message: "This statement reads the result of the previous one and was prepared with another schema, sql_mode or character set; prepare it again"}, nil
+			}
+			prepare = s.prepareUpstream
+		}
+	}
+	id, refused, err := prepare(ctx, statement)
+	if err == nil && refused == nil {
+		s.cacheUpstreamStatement(key, id)
+	}
+	return id, refused, err
+}
+
+// prepareUpstream prepares a statement of the client on the leased connection.
+// tags: prepared_statements
+func (s *session) prepareUpstream(ctx context.Context, statement *clientStatement) (uint32, *wire.ServerError, error) {
+	link := s.conn.Link
+	command := append([]byte{protocol.CommandStmtPrepare}, statement.query...)
+	if err := link.WriteCommand(command, s.service.timeouts.write); err != nil {
+		return 0, nil, err
+	}
+	if err := s.await(ctx, sqlscan.KindRead); err != nil {
+		return 0, nil, err
+	}
+	summary, err := link.Forward(nil, wire.ShapePrepare, 1, s.service.timeouts.read, nil)
+	if err != nil || summary.Err != nil {
+		return 0, summary.Err, err
+	}
+	if int(summary.Parameters) != statement.parameters {
+		return 0, &wire.ServerError{Code: 1210, State: "HY000", Message: "Incorrect arguments to mysqld_stmt_execute"}, nil
+	}
+	return summary.StatementID, nil, nil
+}
+
+// prepareAsBefore prepares a statement under the settings the client had at its
+// PREPARE. In MySQL a statement keeps its schema, sql_mode and character set, so
+// after USE it still works on the tables of the schema it was prepared in.
+// Afterwards the connection has the settings of now again, or it is closed.
+// tags: prepared_statements, session_settings
+func (s *session) prepareAsBefore(ctx context.Context, statement *clientStatement) (uint32, *wire.ServerError, error) {
+	link := s.conn.Link
+	then, _ := statement.settings.textSettings()
+	if _, changed := then.entry("sql_mode"); !changed {
+		then = then.with([]sqlscan.Setting{{Key: "sql_mode", SQL: "SESSION sql_mode=DEFAULT"}})
+	}
+	var now []string
+	var schema *string
+	err := s.control(ctx, func(ctx context.Context) (err error) {
+		now, schema, err = readTextSettings(ctx, link)
+		return err
+	})
+	var refused *wire.ServerError
+	if errors.As(err, &refused) {
+		return 0, refused, nil // nothing has changed yet
+	} else if err != nil {
+		return 0, nil, err
+	}
+	if wanted, selects := then.entry("database"); selects {
+		if schema == nil { // a connection cannot go back to that
+			return 0, &wire.ServerError{Code: 1046, State: "3D000", Message: "No database selected"}, nil
+		}
+		if current := databaseSetting(*schema); current == wanted {
+			then = then.without("database")
+		} else {
+			now = append(now, current.SQL)
+		}
+	}
+	var id uint32
+	err = s.control(ctx, func(ctx context.Context) error { return execAll(ctx, link, then.statements()) })
+	if err == nil {
+		id, refused, err = s.prepareUpstream(ctx, statement)
+	} else if errors.As(err, &refused) {
+		err = nil // such as an unknown schema; some settings may have changed
+	}
+	if err != nil {
+		return 0, nil, err
+	}
+	if err = s.control(ctx, func(ctx context.Context) error { return execAll(ctx, link, now) }); err != nil {
+		_ = link.Close()
+		return 0, nil, fmt.Errorf("restore the settings of the session: %v", err)
+	}
+	return id, refused, nil
+}
+
+// readTextSettings returns the current schema, and the statement that gives the
+// connection its present sql_mode and character sets again. They are read from
+// the connection, because a client that keeps its connection can have set them
+// in ways the gateway does not follow.
+// tags: prepared_statements, session_settings
+func readTextSettings(ctx context.Context, link *wire.Conn) (statements []string, schema *string, err error) {
+	rows, err := link.QueryRows(ctx, "SELECT @@SESSION.sql_mode, @@SESSION.character_set_client, @@SESSION.collation_connection, @@SESSION.character_set_results, DATABASE()", 1)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(rows) != 1 || len(rows[0]) != 5 {
+		return nil, nil, errors.New("the database did not tell the settings of the session")
+	}
+	mode, client, connection, results := rows[0][0], rows[0][1], rows[0][2], rows[0][3]
+	resultsValue := "NULL"
+	if results != nil {
+		resultsValue = "'" + *results + "'"
+	}
+	return []string{"SET SESSION sql_mode='" + text(mode) + "', SESSION character_set_client='" + text(client) +
+		"', SESSION collation_connection='" + text(connection) + "', SESSION character_set_results=" + resultsValue}, rows[0][4], nil
+}
+
+// tags: session_settings
+func execAll(ctx context.Context, link *wire.Conn, statements []string) error {
+	for _, statement := range statements {
+		if _, err := link.Exec(ctx, statement); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // preparedCache remembers which statements one connection has prepared. The

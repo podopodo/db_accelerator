@@ -14,11 +14,11 @@ Results are forwarded byte for byte, so types, lengths, charsets, warnings and e
 |---|---|
 | `SELECT`, `WITH`, `TABLE`, `VALUES`, `SHOW`, `DESCRIBE`, `EXPLAIN` | Any connection |
 | `INSERT`, `UPDATE`, `DELETE`, `REPLACE`, also with `RETURNING` | Any connection. `LAST_INSERT_ID()` stays with the client |
-| `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `RENAME`, `ANALYZE`, `OPTIMIZE`, `CHECK`, `REPAIR` | Any connection |
+| `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `RENAME`, `ANALYZE`, `OPTIMIZE`, `CHECK`, `REPAIR` | Any connection. After dropping its current schema, the client holds the connection until it selects another one |
 | `BEGIN`, `START TRANSACTION`, `COMMIT`, `ROLLBACK`, savepoints, `SET autocommit` | The client holds one connection while the transaction is open |
 | `SET` of session settings such as `NAMES`, `sql_mode`, `time_zone`, `SESSION TRANSACTION` | Remembered for the client and applied to each connection it gets. Repeating a known setting costs no database round trip |
 | `USE`, schema at login, `COM_INIT_DB` | Remembered for the client |
-| Prepared statements, long data, read-only cursors | Any connection; prepared again where needed |
+| Prepared statements, long data, read-only cursors | Any connection; prepared again where needed, in the schema and with the `sql_mode` and character set of the first time. After a change of these, a statement that also reads `ROW_COUNT()`, `FOUND_ROWS()` or `@@warning_count` can get error 1235 and must be prepared again |
 | `CALL`, multiple result sets | Works. The client holds the connection afterwards, because a procedure can leave state behind |
 | User variables (`@x`), temporary tables, `GET_LOCK()`, `LOCK TABLES`, `PREPARE` in SQL, `HANDLER`, `CONNECTION_ID()` | Work. The client holds its connection until it disconnects or resets the session; after `LOCK TABLES` until `UNLOCK TABLES` |
 | `SHOW WARNINGS`, `FOUND_ROWS()`, `ROW_COUNT()` in the usual place directly after a statement | Work |

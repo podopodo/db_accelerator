@@ -663,7 +663,7 @@
   const holdReasons = {
     transaction: "open transaction", table_lock: "locked tables", transaction_setting: "SET TRANSACTION", found_rows: "FOUND_ROWS()",
     user_variable: "user variable", temporary_table: "temporary table", user_lock: "GET_LOCK()", session_setting: "session setting",
-    stored_code: "stored procedure", sql_prepare: "PREPARE in SQL", handler: "HANDLER", connection_id: "CONNECTION_ID()",
+    no_schema: "dropped its schema", stored_code: "stored procedure", sql_prepare: "PREPARE in SQL", handler: "HANDLER", connection_id: "CONNECTION_ID()",
   };
   // tags: console_ui, session_list
   const holdReason = (name) => holdReasons[name] || words(name);

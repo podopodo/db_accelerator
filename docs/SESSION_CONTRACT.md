@@ -16,7 +16,7 @@ A client of the pooled listener sees one MySQL session that behaves like a direc
 3. The response is forwarded.
 4. The connection goes back unless the client must hold it. After an insert it stays for up to a millisecond, because a client that goes on at once then needs no extra statement to carry its `LAST_INSERT_ID()` along. This happens only while other connections are free.
 
-A client holds its connection while it has an open transaction, `autocommit=0` work, locked tables, a pending `SET TRANSACTION`, a user variable, a temporary table, a user lock, or other state that cannot be moved. The console lists the reason for each client.
+A client holds its connection while it has an open transaction, `autocommit=0` work, locked tables, a pending `SET TRANSACTION`, a user variable, a temporary table, a user lock, or other state that cannot be moved. The same is true after it dropped its current schema, until it selects another one. The console lists the reason for each client.
 
 ## Rules that never bend
 

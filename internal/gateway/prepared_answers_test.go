@@ -192,3 +192,65 @@ func TestSettingWarningsBelongToOneStatementInOneState(t *testing.T) {
 		t.Error("clear left something")
 	}
 }
+
+// tags: prepared_statements, session_settings
+func TestReadingAsTakesOverWhatShapesTheText(t *testing.T) {
+	names, ansi := namesSetting(collation{charset: "utf8mb4", name: "utf8mb4_bin"}), sqlscan.Setting{Key: "sql_mode", SQL: "SESSION sql_mode='ANSI_QUOTES'"}
+	zone := sqlscan.Setting{Key: "time_zone", SQL: "SESSION time_zone='+01:00'"}
+	a, b := databaseSetting("a"), databaseSetting("b")
+	for name, test := range map[string]struct{ now, then, want []sqlscan.Setting }{
+		"same":                       {[]sqlscan.Setting{names, a}, []sqlscan.Setting{names, a}, []sqlscan.Setting{names, a}},
+		"another schema":             {[]sqlscan.Setting{names, b}, []sqlscan.Setting{names, a}, []sqlscan.Setting{names, a}},
+		"another sql_mode":           {[]sqlscan.Setting{names, a, ansi}, []sqlscan.Setting{names, a}, []sqlscan.Setting{names, a}},
+		"no schema before":           {[]sqlscan.Setting{names, a}, []sqlscan.Setting{names}, []sqlscan.Setting{names, a}},
+		"no schema now":              {[]sqlscan.Setting{names}, []sqlscan.Setting{names, a}, []sqlscan.Setting{names, a}},
+		"others are those of now":    {[]sqlscan.Setting{names, a, zone}, []sqlscan.Setting{names, a}, []sqlscan.Setting{names, a, zone}},
+		"others and another schema":  {[]sqlscan.Setting{names, b, zone}, []sqlscan.Setting{names, a}, []sqlscan.Setting{zone, names, a}},
+		"others before do not count": {[]sqlscan.Setting{names, b}, []sqlscan.Setting{names, zone, a}, []sqlscan.Setting{names, a}},
+	} {
+		if got := newProfile(test.now).readingAs(newProfile(test.then)); got.key != newProfile(test.want).key {
+			t.Errorf("%s: %q", name, got.key)
+		}
+	}
+}
+
+// tags: session_settings, prepared_statements
+func TestStatementsThatChangeTextUnseen(t *testing.T) {
+	for query, want := range map[string]bool{
+		"SET @x = 1": false, "SET SESSION sql_mode=@x": true, "SET @a=1, `SQL_MODE`=''": true, "SET character_set_client=@c": true,
+		"SET NAMES latin1": false, "SET sql_log_bin=0": false, "CALL p()": true, "EXECUTE s": true, "CREATE TEMPORARY TABLE names (id INT)": false, "SELECT 1": false,
+	} {
+		if got := changesTextUnseen(sqlscan.Scan(query, sqlscan.Options{}), query); got != want {
+			t.Errorf("%s: %v", query, got)
+		}
+	}
+	for query, want := range map[string]bool{
+		"SELECT FOUND_ROWS()": true, " select row_count( ) as `n`; ": true, "SELECT @@session.warning_count": true, "SELECT @@error_count AS n": true,
+		"SELECT FOUND_ROWS() FROM t": false, "INSERT INTO t SELECT ROW_COUNT()": false, "SELECT ROW_COUNT(), n FROM t": false, "SELECT FOUND_ROWS() + (SELECT 1 FROM t)": false,
+	} {
+		if got := asksOnlyForState.MatchString(query); got != want {
+			t.Errorf("%s: %v", query, got)
+		}
+	}
+}
+
+// tags: session_settings
+func TestMayDropSchema(t *testing.T) {
+	for query, want := range map[string]bool{
+		"DROP DATABASE shop": true, "drop schema if exists `SHOP`": true, "DROP DATABASE other": false,
+		"DROP TABLE shop": false, "DROP TABLE schema_migrations": false,
+	} {
+		s := &session{settings: newProfile([]sqlscan.Setting{databaseSetting("Shop")})}
+		if got := s.mayDropSchema(query); got != want {
+			t.Errorf("%s: %v", query, got)
+		}
+		s.settings = newProfile([]sqlscan.Setting{databaseSetting("a`b")})
+		if got := s.mayDropSchema(query); got != (query != "DROP TABLE shop") {
+			t.Errorf("%s with a name that can be written in several ways: %v", query, got)
+		}
+		s.settings = profile{}
+		if s.mayDropSchema(query) {
+			t.Errorf("%s without a schema", query)
+		}
+	}
+}

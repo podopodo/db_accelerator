@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -513,7 +514,8 @@ func TestIntegrationSettingsFollowTheClient(t *testing.T) {
 
 // tags: session_settings, gateway_login
 func TestIntegrationSchemaFollowsTheClient(t *testing.T) {
-	l := newLab(t, nil)
+	// The client that drops its schema keeps one of the two connections.
+	l := newLab(t, func(cfg *config.Config) { cfg.Limits.MaxUpstreamConnections = 2 })
 	other := l.schema + "_b"
 	l.must("CREATE DATABASE " + other)
 	t.Cleanup(func() { _, _ = l.admin.Exec("DROP DATABASE IF EXISTS " + other) })
@@ -532,6 +534,59 @@ func TestIntegrationSchemaFollowsTheClient(t *testing.T) {
 		t.Fatalf("login with an unknown schema: %v", err)
 	}
 	first.expect("SELECT 1", "1")
+}
+
+// Scripts that restore a backup drop the schema they are in and create it again.
+// tags: session_settings, differential_test
+func TestIntegrationClientDropsItsSchema(t *testing.T) {
+	l := newLab(t, func(cfg *config.Config) { cfg.Limits.MaxUpstreamConnections = 2 })
+	schema := l.schema + "_own"
+	t.Cleanup(func() { l.must("DROP DATABASE IF EXISTS " + schema) })
+	script := []string{
+		"CREATE DATABASE " + schema, "USE " + schema, "CREATE TABLE t (id INT)", "DROP TABLE t", "SELECT DATABASE()",
+		"DROP DATABASE " + schema, "SELECT 1", "SELECT DATABASE()", "CREATE TABLE t (id INT)", "SET NAMES utf8mb4", "SELECT DATABASE()",
+		"CREATE DATABASE " + schema, "USE " + schema, "CREATE TABLE t (id INT)", "INSERT INTO t VALUES (1)", "SELECT * FROM t", "SELECT DATABASE()",
+		"DROP DATABASE IF EXISTS " + schema + "_missing", "SHOW WARNINGS", "SELECT DATABASE()", "DROP TABLE t",
+		"BEGIN", "DROP SCHEMA IF EXISTS " + schema, "SELECT DATABASE()", "ROLLBACK", "SELECT DATABASE()",
+		"DROP DATABASE IF EXISTS " + schema, "SHOW WARNINGS", "USE " + l.schema, "SELECT DATABASE()",
+		"CREATE DATABASE " + schema, "USE " + schema, "SET @x = 1", "DROP DATABASE " + schema, "SET NAMES latin1", "RESET",
+		"SELECT DATABASE(), @x, @@character_set_client", "CREATE TABLE t (id INT)", "CREATE DATABASE " + schema, "SELECT DATABASE()", "RESET", "SELECT DATABASE()",
+		"USE " + schema, "CREATE TABLE t (id INT)", "RESET", "SELECT DATABASE()", "CREATE DATABASE " + l.schema + "_c", "SET @x = 1", "DROP DATABASE " + l.schema + "_c", "SELECT ROW_COUNT()",
+		"DROP DATABASE " + schema, "USE " + l.schema, "RESET", "SELECT DATABASE()",
+	}
+	run := func(client *rawClient, query string) []byte {
+		if query != "RESET" {
+			return client.frames(query)
+		}
+		if err := client.conn.ResetSession(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		return client.frames("SET NAMES utf8mb4") // MySQL goes back to its own default, the gateway to that of the login
+	}
+	var want [][]byte
+	direct := l.direct(nil)
+	for _, query := range script {
+		want = append(want, run(direct, query))
+	}
+	client := l.client(nil)
+	for index, query := range script {
+		if got := run(client, query); !bytes.Equal(got, want[index]) {
+			t.Fatalf("statement %d, %s\n%s", index, query, difference(want[index], got))
+		}
+	}
+	eventually(t, "the connection is free again", func() bool { return l.service.pinned.Load() == 0 && l.service.database.Stats().InUse == 0 })
+
+	// Whoever gets the connection afterwards has the right schema.
+	leaver := l.client(nil)
+	leaver.exec("CREATE DATABASE " + schema)
+	leaver.exec("USE " + schema)
+	leaver.exec("DROP DATABASE " + schema)
+	eventually(t, "a client without a schema keeps its connection", func() bool { return l.service.pinned.Load() == 1 })
+	leaver.conn.Quit()
+	eventually(t, "the connection is free again", func() bool { return l.service.pinned.Load() == 0 })
+	for range 4 {
+		l.client(nil).expect("SELECT DATABASE()", l.schema)
+	}
 }
 
 // State that lives in one connection must stay private and disappear with its
@@ -647,6 +702,250 @@ func TestIntegrationStoredProceduresReturnAllResults(t *testing.T) {
 		t.Fatal(difference(want, got))
 	}
 	accelerated.expect("SELECT 5", "5")
+}
+
+// A statement keeps the schema, sql_mode and character set it was prepared with,
+// whatever the client changes afterwards and on whatever connection it runs.
+// tags: prepared_statements, session_settings, differential_test
+func TestIntegrationPreparedStatementsKeepTheirSettings(t *testing.T) {
+	l := newLab(t, func(cfg *config.Config) { cfg.Limits.MaxUpstreamConnections = 3 })
+	ctx := context.Background()
+	other, gone := l.schema+"_b", l.schema+"_c"
+	for _, schema := range []string{l.schema, other, gone} {
+		if schema != l.schema {
+			l.must("CREATE DATABASE " + schema)
+			t.Cleanup(func() { l.must("DROP DATABASE IF EXISTS " + schema) })
+		}
+		l.must("CREATE TABLE " + schema + ".t (name VARCHAR(90), n INT DEFAULT 0)")
+		l.must("INSERT INTO " + schema + ".t (name) VALUES ('" + schema + "')")
+	}
+	texts := []string{
+		"SELECT name, n FROM t WHERE name <> ?", "SELECT DATABASE(), ?", `SELECT "name", ? FROM t`, "SELECT 'a' || 'b', ?",
+		"SELECT CHARSET('x'), COLLATION('x'), ?", "UPDATE t SET n = n + 1 WHERE name <> ?",
+	}
+	changes := []string{
+		"DO 1", "USE " + other, "SET SESSION sql_mode='ANSI_QUOTES,PIPES_AS_CONCAT'", "SET NAMES latin1", "SET time_zone='+01:00'", "BEGIN",
+		"USE " + l.schema, "SET SESSION sql_mode=''", "COMMIT", "USE " + gone, "SET NAMES utf8mb4", "USE " + other, "DROP DATABASE " + gone,
+		"SET @mode = 'ANSI_QUOTES'", "SET SESSION sql_mode=@mode", "USE " + l.schema, "SET character_set_results=NULL", "USE " + other,
+	}
+	const state = "SELECT DATABASE(), @@sql_mode, @@character_set_client, @@character_set_connection, @@collation_connection, @@character_set_results, @@time_zone"
+	// play returns everything one client sees. between runs before each statement.
+	play := func(conn *sql.Conn, between func()) []string {
+		var seen []string
+		type prepared struct {
+			name, schema string
+			usesTable    bool
+			stmt         *sql.Stmt
+		}
+		schema := l.schema
+		var statements []prepared
+		read := func(rows *sql.Rows, err error) string {
+			if err != nil {
+				return err.Error()
+			}
+			defer rows.Close()
+			var lines []string
+			for rows.Next() {
+				columns, _ := rows.Columns()
+				values, targets := make([]sql.NullString, len(columns)), make([]any, len(columns))
+				for index := range values {
+					targets[index] = &values[index]
+				}
+				if err := rows.Scan(targets...); err != nil {
+					return err.Error()
+				}
+				lines = append(lines, fmt.Sprint(values))
+			}
+			return fmt.Sprint(lines, rows.Err())
+		}
+		for step, change := range changes {
+			_, err := conn.ExecContext(ctx, change)
+			seen = append(seen, fmt.Sprintf("%d %s: %v", step, change, err))
+			if name, uses := strings.CutPrefix(change, "USE "); uses {
+				schema = name
+			}
+			for _, text := range texts {
+				if step%3 != 0 && step != 14 {
+					break // the others only see the statements of before
+				}
+				stmt, err := conn.PrepareContext(ctx, text)
+				seen = append(seen, fmt.Sprintf("%d prepare %s: %v", step, text, err))
+				if err == nil {
+					defer stmt.Close()
+					statements = append(statements, prepared{fmt.Sprintf("%s of step %d", text, step), schema, strings.Contains(text, " t"), stmt})
+				}
+			}
+			for _, one := range statements {
+				between()
+				rows, err := one.stmt.QueryContext(ctx, "x")
+				result := read(rows, err)
+				if one.schema == gone && step >= slices.Index(changes, "DROP DATABASE "+gone) {
+					if !one.usesTable {
+						continue // the database still runs it, the gateway cannot prepare it
+					}
+					result = fmt.Sprint("fails: ", strings.HasPrefix(result, "Error 1")) // 1146, or 1049 from the gateway
+				}
+				seen = append(seen, fmt.Sprintf("%d %s: %s", step, one.name, result))
+			}
+			rows, err := conn.QueryContext(ctx, state)
+			seen = append(seen, fmt.Sprintf("%d state: %s", step, read(rows, err)))
+		}
+		return seen
+	}
+	restore := func() {
+		l.must("CREATE DATABASE IF NOT EXISTS " + gone)
+		l.must("CREATE TABLE IF NOT EXISTS " + gone + ".t (name VARCHAR(90), n INT DEFAULT 0)")
+		l.must("DELETE FROM " + gone + ".t")
+		l.must("INSERT INTO " + gone + ".t (name) VALUES ('" + gone + "')")
+		l.must("UPDATE " + l.schema + ".t SET n = 0")
+		l.must("UPDATE " + other + ".t SET n = 0")
+	}
+	want := play(l.session(l.proxy.target, l.cfg.Upstream.User, l.secrets.UpstreamPassword.Reveal()), func() {})
+	// Now and then a neighbour takes the connection the client used last.
+	neighbour, turn := l.client(nil), 0
+	for _, moving := range []bool{false, true} {
+		restore()
+		got := play(l.session(l.service.Address(), l.cfg.Server.MySQLClientUser, l.secrets.ClientPassword.Reveal()), func() {
+			if turn++; moving && turn%2 == 0 {
+				neighbour.exec("ROLLBACK")
+				neighbour.exec("BEGIN")
+				neighbour.exec("SELECT 1")
+			}
+		})
+		for index := range want {
+			if index >= len(got) || got[index] != want[index] {
+				t.Fatalf("moving %v, result %d\ndatabase: %s\ngateway:  %s", moving, index, want[index], got[index])
+			}
+		}
+		neighbour.exec("ROLLBACK")
+	}
+	t.Logf("%d results are the same", len(want))
+}
+
+// A client that keeps its connection can change sql_mode in ways the gateway does
+// not follow. Statements of before still mean the same, and nothing is undone.
+// tags: prepared_statements, session_settings
+func TestIntegrationOlderStatementsIgnoreSettingsOfTheConnection(t *testing.T) {
+	l := newLab(t, func(cfg *config.Config) { cfg.Limits.MaxUpstreamConnections = 2 })
+	ctx := context.Background()
+	conn := l.session(l.service.Address(), l.cfg.Server.MySQLClientUser, l.secrets.ClientPassword.Reveal())
+	const quoted = `SELECT "x", ?`
+	expect := func(stmt *sql.Stmt, want string) {
+		t.Helper()
+		var got, parameter string
+		if err := stmt.QueryRowContext(ctx, "p").Scan(&got, &parameter); err != nil || got != want {
+			t.Fatalf("got %q %v, want %q", got, err, want)
+		}
+	}
+	before, err := conn.PrepareContext(ctx, quoted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	neighbour := l.client(nil) // takes the connection that knows the statement
+	neighbour.exec("BEGIN")
+	neighbour.exec("SELECT 1")
+	for _, query := range []string{"SET @mode = 'ANSI_QUOTES'", "SET SESSION sql_mode=@mode"} {
+		if _, err := conn.ExecContext(ctx, query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect(before, "x")
+	if _, err := conn.PrepareContext(ctx, quoted); err == nil {
+		t.Fatal("sql_mode of the client was undone")
+	}
+	if _, err := conn.ExecContext(ctx, "SET SESSION sql_mode=''"); err != nil {
+		t.Fatal(err)
+	}
+	after, err := conn.PrepareContext(ctx, quoted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, "SET SESSION sql_mode=@mode"); err != nil {
+		t.Fatal(err)
+	}
+	expect(before, "x")
+	expect(after, "x")
+	own, err := conn.PrepareContext(ctx, `SELECT 'y' AS "x", ?`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Other statements never push it out: nobody could prepare it again.
+	const rounds = 2 * maxConnectionStatements
+	for index := range rounds {
+		more, err := conn.PrepareContext(ctx, fmt.Sprintf(`SELECT 'z' AS "%d", ?`, index))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = more.Close()
+	}
+	expect(own, "y")
+	expect(after, "x")
+	var name string
+	var closed int
+	if err := conn.QueryRowContext(ctx, "SHOW SESSION STATUS LIKE 'Com_stmt_close'").Scan(&name, &closed); err != nil || closed < rounds {
+		t.Fatalf("the database closed %d of %d statements, %v", closed, rounds, err)
+	}
+}
+
+// Preparing a statement again must not lose what it asks for.
+// tags: prepared_statements, session_diagnostics, differential_test
+func TestIntegrationStatementsAboutThePreviousOneKeepTheirAnswer(t *testing.T) {
+	l := newLab(t, func(cfg *config.Config) { cfg.Limits.MaxUpstreamConnections = 2 })
+	ctx := context.Background()
+	other := l.schema + "_b"
+	l.must("CREATE DATABASE " + other)
+	t.Cleanup(func() { l.must("DROP DATABASE " + other) })
+	const audit = "INSERT INTO t SELECT ROW_COUNT()"
+	run := func(conn *sql.Conn, move func()) (seen []string) {
+		for _, schema := range []string{l.schema, other} {
+			l.must("DROP TABLE IF EXISTS " + schema + ".t")
+			l.must("CREATE TABLE " + schema + ".t (n INT)")
+			l.must("INSERT INTO " + schema + ".t VALUES (1), (2), (3), (4)")
+		}
+		statements := make(map[string]*sql.Stmt)
+		for _, query := range []string{"SELECT FOUND_ROWS()", "select row_count() as changed;", audit} {
+			statement, err := conn.PrepareContext(ctx, query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			statements[query] = statement
+		}
+		move()
+		for _, query := range []string{
+			"USE " + other, "SELECT SQL_CALC_FOUND_ROWS n FROM t LIMIT 1", "SELECT FOUND_ROWS()", "SET @x = 1",
+			"UPDATE t SET n = n + 1 WHERE n < 4", "select row_count() as changed;",
+			"SELECT SQL_CALC_FOUND_ROWS n FROM t LIMIT 2", "SELECT FOUND_ROWS()",
+		} {
+			var value sql.NullString
+			var err error
+			if statement := statements[query]; statement != nil {
+				err = statement.QueryRowContext(ctx).Scan(&value)
+			} else if strings.HasPrefix(query, "SELECT") {
+				err = conn.QueryRowContext(ctx, query).Scan(&value)
+			} else {
+				_, err = conn.ExecContext(ctx, query)
+			}
+			seen = append(seen, fmt.Sprint(query, ": ", value.String, " ", err))
+		}
+		_, err := statements[audit].ExecContext(ctx)
+		return append(seen, fmt.Sprint(err))
+	}
+	want := run(l.session(l.proxy.target, l.cfg.Upstream.User, l.secrets.UpstreamPassword.Reveal()), func() {})
+	got := run(l.session(l.service.Address(), l.cfg.Server.MySQLClientUser, l.secrets.ClientPassword.Reveal()), func() {
+		neighbour := l.client(nil) // takes the connection that knows the statements
+		neighbour.exec("BEGIN")
+		neighbour.exec("SELECT 1")
+	})
+	last := len(want) - 1
+	for index := range last {
+		if got[index] != want[index] {
+			t.Errorf("database: %s\ngateway:  %s", want[index], got[index])
+		}
+	}
+	// This one needs both the state of now and the schema of before.
+	if want[last] != "<nil>" || !strings.HasPrefix(got[last], "Error 1235") {
+		t.Errorf("%s: database %s, gateway %s", audit, want[last], got[last])
+	}
 }
 
 // tags: prepared_statements, differential_test

@@ -85,6 +85,60 @@ func (p profile) with(settings []sqlscan.Setting) profile {
 }
 
 // tags: session_settings
+func (p profile) without(key string) profile {
+	var kept []sqlscan.Setting
+	for _, entry := range p.entries {
+		if entry.Key != key {
+			kept = append(kept, entry)
+		}
+	}
+	return newProfile(kept)
+}
+
+// shapesText reports a setting that decides what the text of a statement means:
+// the schema of its tables, its quotes and its characters.
+// tags: session_settings, prepared_statements
+func shapesText(key string) bool {
+	return key == "database" || key == "sql_mode" || isCharsetKey(key)
+}
+
+// textSettings splits p into the settings that shape the text of statements and
+// the others.
+// tags: session_settings, prepared_statements
+func (p profile) textSettings() (text, others profile) {
+	var shaping, rest []sqlscan.Setting
+	for _, entry := range p.entries {
+		if shapesText(entry.Key) {
+			shaping = append(shaping, entry)
+		} else {
+			rest = append(rest, entry)
+		}
+	}
+	return newProfile(shaping), newProfile(rest)
+}
+
+// readingAs returns p with the settings of then that shape the text of
+// statements. A schema stays selected if then has none, because a connection
+// cannot go back to that.
+// tags: session_settings, prepared_statements
+func (p profile) readingAs(then profile) profile {
+	if p.key == then.key {
+		return p
+	}
+	now, others := p.textSettings()
+	wanted, _ := then.textSettings()
+	if schema, selected := now.entry("database"); selected {
+		if _, had := wanted.entry("database"); !had {
+			wanted = wanted.with([]sqlscan.Setting{schema})
+		}
+	}
+	if now.key == wanted.key {
+		return p
+	}
+	return newProfile(append(others.entries, wanted.entries...))
+}
+
+// tags: session_settings
 func (p profile) entry(key string) (sqlscan.Setting, bool) {
 	for _, entry := range p.entries {
 		if entry.Key == key {

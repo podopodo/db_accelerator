@@ -73,6 +73,8 @@ type session struct {
 	last             *databaseConn
 	pinned           string // state no other connection has, until disconnect
 	tableLock        bool
+	noSchema         bool // the client dropped its schema; other connections have one selected
+	untracked        bool // sql_mode or character sets may differ from settings on the held connection
 	begun            bool // the client was told that BEGIN succeeded; the database was not heard yet
 	nextTransaction  bool // SET TRANSACTION waits for the next transaction
 	foundRowsPending bool
@@ -261,6 +263,8 @@ func (s *session) holding() string {
 		return "transaction"
 	case s.tableLock:
 		return "table_lock"
+	case s.noSchema:
+		return "no_schema"
 	case s.nextTransaction:
 		return "transaction_setting"
 	case s.foundRowsPending:
@@ -383,6 +387,8 @@ func (s *session) letGo() *databaseConn {
 	s.begun = false
 	s.pinned = ""
 	s.tableLock = false
+	s.noSchema = false
+	s.untracked = false
 	s.nextTransaction = false
 	s.foundRowsPending = false
 	s.resetOnRelease = false
@@ -451,12 +457,37 @@ func (s *session) selectDatabase(ctx context.Context, name string) error {
 // reset serves COM_RESET_CONNECTION, which client pools send between users.
 // tags: gateway_session, session_settings
 func (s *session) reset(ctx context.Context) error {
+	if s.noSchema {
+		return s.resetWithoutSchema(ctx)
+	}
 	s.abandon()
 	database, selected := s.settings.entry("database")
 	s.restoreLogin()
 	if selected { // the current schema survives a reset
 		s.settings = s.settings.with([]sqlscan.Setting{database})
 	}
+	return s.replyOK()
+}
+
+// resetWithoutSchema serves COM_RESET_CONNECTION after the client has dropped its
+// schema. A reset selects none, so the client goes on with this connection.
+// tags: gateway_session, session_settings
+func (s *session) resetWithoutSchema(ctx context.Context) error {
+	s.restoreLogin()
+	s.settings = s.settings.without("database")
+	err := s.control(ctx, func(ctx context.Context) error {
+		if err := s.service.resetLink(ctx, s.conn); err != nil {
+			return err
+		}
+		return s.service.prepareLink(ctx, s.conn, s.settings)
+	})
+	if err != nil {
+		return errors.Join(s.dropConnection(), err)
+	}
+	s.pinned = ""
+	s.untracked, s.tableLock, s.nextTransaction, s.foundRowsPending = false, false, false, false
+	s.insertSynced, s.insertDirty, s.insertUnread = true, false, false
+	s.recordHeld(s.holding())
 	return s.replyOK()
 }
 
