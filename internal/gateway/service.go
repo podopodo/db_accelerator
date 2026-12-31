@@ -74,6 +74,7 @@ type Service struct {
 	timeouts          timeouts
 	facts             factCache
 	settings          settingCache
+	prepared          preparedAnswers
 	kills             chan struct{}
 	telemetry         *telemetry.Recorder
 	sessions          sessionList

@@ -1,6 +1,6 @@
 # Comparison in Docker
 
-Compares the same work directly on the database and through the accelerator. Only existing software is used: WordPress, BookStack (Laravel), sysbench, go-tpc and k6. The two programs written for it are a model of a PHP request (`request.lua`) and a check of transactions (`ledger`).
+Compares the same work directly on the database and through the accelerator. Only existing software is used: WordPress, BookStack (Laravel), sysbench, go-tpc and k6. The programs written for it are a model of a PHP request (`request.lua`), one of a query with parameters (`prepared.lua`), and a check of transactions (`ledger`).
 
 You need Docker with about 12 GB of memory, Python 3 and half an hour. Nothing is published on your network. All names start with `dba-bench-`, and the passwords are only for these containers.
 

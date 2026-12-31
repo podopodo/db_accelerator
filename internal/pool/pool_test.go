@@ -559,3 +559,64 @@ func TestRequestsShareOpenConnectionsWhenTheDatabaseIsFull(t *testing.T) {
 		t.Fatalf("after %s: %v", time.Since(started), err)
 	}
 }
+
+// tags: connection_pool
+func TestTakeReturnsOnlyWhatCanBeUsedAtOnce(t *testing.T) {
+	pool, database := newTestPool(t, Config{MaxOpen: 2, MaxWaiting: 1, MaxLifetime: time.Hour, ValidateAfter: time.Minute})
+	now := time.Now()
+	pool.now = func() time.Time { return now }
+	want := Want[*fakeLink]{}
+	if pool.Take(want) != nil || database.dials.Load() != 0 {
+		t.Fatal("an empty pool gave a connection or opened one")
+	}
+	first, second := mustAcquire(t, pool, want), mustAcquire(t, pool, want)
+	if pool.Spare() {
+		t.Fatal("room is reported while every connection is leased")
+	}
+	pool.Release(first)
+	pool.Release(second)
+	if !pool.Spare() {
+		t.Fatal("no room is reported while connections are idle")
+	}
+	if got := pool.Take(Want[*fakeLink]{Prefer: first}); got != first || pool.Stats().InUse != 1 {
+		t.Fatalf("got %p want %p, %+v", got, first, pool.Stats())
+	}
+	if pool.Take(Want[*fakeLink]{FoundRows: true}) != nil {
+		t.Fatal("got a connection with the wrong FOUND_ROWS mode")
+	}
+	pool.Release(first)
+
+	now = now.Add(2 * time.Minute) // idle for long: Acquire has to check it
+	if pool.Take(want) != nil {
+		t.Fatal("got a connection that must be checked first")
+	}
+	checked := mustAcquire(t, pool, want)
+	pool.Release(checked)
+	if got := pool.Take(want); got != checked {
+		t.Fatal("a connection just used was not given")
+	}
+	pool.Release(checked)
+	now = now.Add(time.Hour)
+	if pool.Take(want) != nil {
+		t.Fatal("got a connection past its lifetime")
+	}
+
+	// A connection released while somebody waits belongs to the one who waits.
+	first, second = mustAcquire(t, pool, want), mustAcquire(t, pool, want)
+	granted := make(chan *Conn[*fakeLink], 1)
+	go func() {
+		conn, _ := pool.Acquire(context.Background(), want)
+		granted <- conn
+	}()
+	waitForWaiting(t, pool, 1)
+	if pool.Spare() || pool.Take(want) != nil {
+		t.Fatal("overtook a waiting request")
+	}
+	pool.Release(first)
+	pool.Release(<-granted)
+	pool.Release(second)
+	pool.Close()
+	if pool.Take(want) != nil {
+		t.Fatal("a closed pool gave a connection")
+	}
+}

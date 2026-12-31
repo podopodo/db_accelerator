@@ -95,6 +95,7 @@ func (s *Service) forgetFactsIfChanged(version string) {
 		s.telemetry.Event("info", "database_version", "The database version changed from "+s.facts.value.version+" to "+version)
 		s.facts.value = nil
 		s.settings.clear()
+		s.prepared.forgetAll()
 	}
 }
 

@@ -5,8 +5,21 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
 	"time"
 )
+
+// interrupt cuts a wait short when its context ends. It stays registered with
+// the context between waits: every statement of a session waits under the same
+// one, and registering costs more than the rest of a short wait.
+type interrupt struct {
+	mu       sync.Mutex
+	done     <-chan struct{} // identifies the context
+	stop     func() bool
+	waiting  bool // the context may shorten the read deadline
+	ended    bool
+	released bool
+}
 
 // tags: upstream_wire
 // AwaitResponse blocks until the first response byte is buffered, limit
@@ -23,21 +36,8 @@ func (c *Conn) AwaitResponse(ctx context.Context, limit, interval time.Duration,
 	if c.broken.Load() {
 		return ErrBroken
 	}
-	defer c.clearReadDeadline()
-	if ctx.Done() != nil {
-		interrupted := make(chan struct{})
-		stop := context.AfterFunc(ctx, func() {
-			defer close(interrupted)
-			_ = c.raw.SetReadDeadline(time.Unix(1, 0))
-		})
-		// Wait for an interrupt already running, or it could set its deadline
-		// after ours is cleared.
-		defer func() {
-			if !stop() {
-				<-interrupted
-			}
-		}()
-	}
+	c.interrupt.begin(ctx, c)
+	defer c.endWait()
 
 	now := time.Now()
 	var expires, nextPoll time.Time
@@ -49,7 +49,9 @@ func (c *Conn) AwaitResponse(ctx context.Context, limit, interval time.Duration,
 	}
 	c.read, c.write = 0, 0
 	for {
-		if err := c.setReadDeadline(earliest(expires, nextPoll)); err != nil {
+		// A deadline left from an earlier wait may be too early. It then only
+		// takes this loop once more.
+		if err := c.limitRead(now, earliest(expires, nextPoll)); err != nil {
 			return err
 		}
 		// Checked after the deadline is set, so a cancellation is either seen
@@ -64,6 +66,7 @@ func (c *Conn) AwaitResponse(ctx context.Context, limit, interval time.Duration,
 		if !errors.Is(err, os.ErrDeadlineExceeded) {
 			return c.fail(fmt.Errorf("wire: read from server: %w", err))
 		}
+		c.readUntil = passed
 		now = time.Now()
 		if !expires.IsZero() && !now.Before(expires) {
 			return ErrResponseTimeout
@@ -72,8 +75,70 @@ func (c *Conn) AwaitResponse(ctx context.Context, limit, interval time.Duration,
 			if err := poll(); err != nil {
 				return err
 			}
-			nextPoll = time.Now().Add(interval)
+			now = time.Now()
+			nextPoll = now.Add(interval)
 		}
+	}
+}
+
+// passed is a deadline that fits no read, so the next one sets its own.
+var passed = time.Unix(1, 0)
+
+// tags: upstream_wire
+// endWait returns from the state in which ctx may touch the read deadline.
+func (c *Conn) endWait() {
+	if c.interrupt.end() {
+		c.readUntil = passed
+	}
+}
+
+// tags: upstream_wire
+// begin lets ctx cut the wait of c short until end is called.
+func (i *interrupt) begin(ctx context.Context, c *Conn) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.waiting = true
+	done := ctx.Done()
+	if done == i.done || i.released {
+		return
+	}
+	if i.stop != nil {
+		i.stop()
+	}
+	i.done, i.stop, i.ended = done, nil, false
+	if done == nil {
+		return
+	}
+	i.stop = context.AfterFunc(ctx, func() {
+		i.mu.Lock()
+		defer i.mu.Unlock()
+		if i.done != done {
+			return // the connection serves another context by now
+		}
+		i.ended = true
+		if i.waiting {
+			_ = c.raw.SetReadDeadline(passed)
+		}
+	})
+}
+
+// tags: upstream_wire
+// end reports whether the context ended, which may have moved the deadline.
+func (i *interrupt) end() bool {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.waiting = false
+	return i.ended
+}
+
+// tags: upstream_wire
+// release detaches a closed connection from its context, which lives longer.
+func (i *interrupt) release() {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.released = true
+	if i.stop != nil {
+		i.stop()
 	}
 }
 

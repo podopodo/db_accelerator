@@ -4,6 +4,8 @@ import (
 	"container/list"
 	"context"
 	"encoding/binary"
+	"strings"
+	"time"
 
 	protocol "github.com/podopodo/db_accelerator/internal/protocol/mysql"
 	"github.com/podopodo/db_accelerator/internal/sqlscan"
@@ -33,6 +35,7 @@ type clientStatement struct {
 	statement  sqlscan.Statement
 	digest     string
 	parameters int
+	columns    int
 	types      []byte   // parameter types from the last EXECUTE that sent them
 	longData   [][]byte // COM_STMT_SEND_LONG_DATA commands waiting for EXECUTE
 	longBytes  int      // their share of session.statementBytes
@@ -56,14 +59,65 @@ func (s *session) prepare(ctx context.Context, payload []byte) error {
 	}
 	s.lastStatement = nil
 	created := &clientStatement{id: s.nextStatementID(), query: query, statement: statement}
-	return s.run(ctx, &request{
+	key := s.preparedKey(query)
+	if key != "" {
+		if answer := s.service.prepared.find(key, time.Now()); answer != nil {
+			return s.answerPrepare(created, answer)
+		}
+	}
+	generation := s.service.prepared.currentGeneration()
+	recorder := &answerRecorder{client: s.client}
+	err := s.run(ctx, &request{
 		statement: sqlscan.Statement{Kind: sqlscan.KindRead},
 		query:     query,
 		payload:   payload,
 		shape:     wire.ShapePrepare,
 		rewriteID: &created.id,
+		recorder:  recorder,
 		prepared:  created,
 	})
+	if err == nil && key != "" && s.lastStatement == created && !recorder.full {
+		if answer := newPreparedAnswer(recorder.frames, time.Now()); answer != nil {
+			s.service.prepared.store(key, answer, generation)
+		}
+	}
+	return err
+}
+
+// preparedKey identifies the answer to a PREPARE of this session. It is empty
+// when the answer may depend on something only this session has, such as a
+// temporary table.
+// tags: prepared_statements
+func (s *session) preparedKey(query string) string {
+	if s.pinned != "" {
+		return ""
+	}
+	return s.settings.key + "\x00" + query
+}
+
+// answerPrepare answers PREPARE without the database. EXECUTE prepares the
+// statement on its connection where necessary.
+// tags: prepared_statements
+func (s *session) answerPrepare(created *clientStatement, answer *preparedAnswer) error {
+	created.parameters, created.columns = answer.parameters, answer.columns
+	s.adoptStatement(created)
+	s.service.localAnswers.Add(1)
+	s.notes = diagnostics{}
+	if _, err := s.client.Write(answer.forClient(created.id, s.status)); err != nil {
+		return err
+	}
+	return s.client.Flush()
+}
+
+// checkPreparedAnswer forgets an answer that no longer describes the tables.
+// Changes made through this gateway are known, others show up here.
+// tags: prepared_statements
+func (s *session) checkPreparedAnswer(executed *clientStatement, summary wire.Summary) {
+	changed := executed.columns > 0 && summary.ResultSets > 0 && summary.ResultColumns != uint64(executed.columns) ||
+		summary.Err != nil && strings.HasPrefix(summary.Err.State, "42") // unknown table or column, no access
+	if key := s.preparedKey(executed.query); changed && key != "" {
+		s.service.prepared.drop(key)
+	}
 }
 
 // nextStatementID skips ids in use after the counter has wrapped around, and the
@@ -197,11 +251,16 @@ func (s *session) resetStatement(body []byte) error {
 // registerStatement keeps a statement the database has just prepared.
 // tags: prepared_statements
 func (s *session) registerStatement(created *clientStatement, summary wire.Summary) {
-	created.parameters = int(summary.Parameters)
+	created.parameters, created.columns = int(summary.Parameters), int(summary.Columns)
+	s.adoptStatement(created)
+	s.cacheUpstreamStatement(created.query, summary.StatementID)
+}
+
+// tags: prepared_statements
+func (s *session) adoptStatement(created *clientStatement) {
 	s.statements[created.id] = created
 	s.lastStatement = created
 	s.statementBytes += len(created.query)
-	s.cacheUpstreamStatement(created.query, summary.StatementID)
 }
 
 // tags: prepared_statements

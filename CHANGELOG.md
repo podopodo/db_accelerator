@@ -16,6 +16,8 @@ The pooled gateway was rebuilt. Applications can now use it unchanged.
 - Docker Compose published both ports on every network interface. They are now published on loopback.
 - When the database accepts no more connections, statements share the open ones instead of failing.
 - Logins fail while the database is unreachable or out of connections, as they do without the accelerator. Before, the login worked and the first statement failed, and WordPress then sent visitors to its installation page.
+- `SELECT FOUND_ROWS()` works as a prepared statement, as PHP sends it.
+- Answers that MariaDB does not give itself carry its status flag for `ANSI_QUOTES`.
 - All long parameter data of a client counts towards one limit of 64 MiB.
 
 ### Added
@@ -24,6 +26,7 @@ The pooled gateway was rebuilt. Applications can now use it unchanged.
 - Tested with PHP (PDO, mysqli), Node.js (`mysql`, `mysql2`, `mariadb`), Python (PyMySQL, MySQL Connector) and Go drivers.
 - Database restarts of up to 80% of `limits.queue_timeout` (8 seconds by default) only delay statements. The accelerator starts before the database and drains cleanly at shutdown.
 - `limits.queue_timeout`, `limits.statement_timeout` and `limits.client_idle_timeout`.
+- `server.low_latency`, on by default: on Linux, idle processors look for the answers of small statements instead of sleeping until they arrive.
 - New console with live health, a map of connections, charts for up to one hour, statement statistics, a client list with a disconnect action, events, and connection snippets.
 - Prometheus metrics at `/metrics`, and `/api/v1/series`, `/statements`, `/sessions` and `/events`.
 - A soak test with injected faults.
@@ -31,6 +34,8 @@ The pooled gateway was rebuilt. Applications can now use it unchanged.
 
 ### Changed
 
+- Statements pass faster. The accelerator uses only as many processors as the load needs and stays within the CPU limit of its container, which it exceeded before and was then stopped by the kernel several times per second.
+- A repeated `PREPARE` is answered from memory, `BEGIN` does not wait for the database, and `LAST_INSERT_ID()` needs no extra statement while a client goes on without a pause. [What this means for a client](docs/SESSION_CONTRACT.md#what-is-answered-before-the-database-was-asked).
 - `config init` and the example configuration use `pooled` mode.
 - `limits.max_upstream_connections` is 50 by default instead of 200, which was more than MySQL and MariaDB allow by default.
 - Without an admin token the console answers only local requests, and `server.admin_listen` must be a loopback address.

@@ -44,4 +44,5 @@ const DefaultServerCapabilities = ClientLongPassword |
 const (
 	ServerStatusAutocommit         uint16 = 0x0002
 	ServerStatusNoBackslashEscapes uint16 = 0x0200
+	ServerStatusANSIQuotes         uint16 = 0x8000 // MariaDB only
 )

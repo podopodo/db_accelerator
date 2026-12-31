@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/podopodo/db_accelerator/internal/pollconn"
 	"github.com/podopodo/db_accelerator/internal/wire"
 )
 
@@ -24,14 +25,20 @@ func (s *Service) dial(ctx context.Context, foundRows bool) (*wire.Conn, error) 
 	return conn, nil
 }
 
-// lease takes a connection from the pool and gives it the wanted settings. A
-// connection that cannot be brought into a known state is replaced once.
+// lease takes a connection from the pool, unless the caller already has one, and
+// gives it the wanted settings. A connection that cannot be brought into a known
+// state is replaced once.
 // tags: connection_pool, session_settings, admission
-func (s *Service) lease(ctx context.Context, want databaseWant, settings profile) (*databaseConn, error) {
+func (s *Service) lease(ctx context.Context, conn *databaseConn, want databaseWant, settings profile) (*databaseConn, error) {
+	defer pollconn.Waiting()()
+	ctx, cancel := context.WithTimeout(ctx, s.timeouts.queue)
+	defer cancel()
 	for attempt := 0; ; {
-		conn, err := s.database.Acquire(ctx, want)
-		if err != nil {
-			return nil, err
+		var err error
+		if conn == nil {
+			if conn, err = s.database.Acquire(ctx, want); err != nil {
+				return nil, err
+			}
 		}
 		if conn.Attached == nil {
 			conn.Attached = &linkState{schema: s.dialConfig.Database != ""}
@@ -48,6 +55,7 @@ func (s *Service) lease(ctx context.Context, want databaseWant, settings profile
 			return nil, err
 		}
 		s.database.Discard(conn)
+		conn = nil
 		if errors.Is(err, errSchemaSelected) {
 			continue // every round removes one such connection
 		}

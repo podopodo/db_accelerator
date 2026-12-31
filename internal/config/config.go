@@ -42,6 +42,9 @@ type ServerConfig struct {
 	AdminTokenEnv          string `yaml:"admin_token_env" json:"admin_token_env"`
 	ShutdownTimeout        string `yaml:"shutdown_timeout" json:"shutdown_timeout"`
 	DataDir                string `yaml:"data_dir" json:"data_dir"`
+	// LowLatency lets connections use idle processor time to look for answers
+	// instead of sleeping until they arrive.
+	LowLatency bool `yaml:"low_latency" json:"low_latency"`
 }
 
 type UpstreamConfig struct {
@@ -110,6 +113,7 @@ func Default() Config {
 			AdminListen:            "127.0.0.1:9090",
 			ShutdownTimeout:        "15s",
 			DataDir:                "./data",
+			LowLatency:             true,
 		},
 		Upstream: UpstreamConfig{
 			Enabled:        false,
@@ -264,6 +268,9 @@ func applyEnvironment(cfg *Config, lookup func(string) (string, bool)) error {
 		return err
 	}
 	if err := setBool(lookup, "DBA_MYSQL_ALLOW_INSECURE_NETWORK", &cfg.Server.MySQLAllowInsecureNet); err != nil {
+		return err
+	}
+	if err := setBool(lookup, "DBA_LOW_LATENCY", &cfg.Server.LowLatency); err != nil {
 		return err
 	}
 	if err := setBool(lookup, "DBA_UPSTREAM_ALLOW_EMPTY_PASSWORD", &cfg.Upstream.AllowEmptyPassword); err != nil {
@@ -557,6 +564,7 @@ server:
   admin_token_env: DBA_ADMIN_TOKEN
   shutdown_timeout: 15s
   data_dir: ./data
+  low_latency: true
 
 upstream:
   enabled: false

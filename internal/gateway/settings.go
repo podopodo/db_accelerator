@@ -128,14 +128,19 @@ type linkState struct {
 // tags: session_settings
 func stateOf(conn *databaseConn) *linkState { return conn.Attached.(*linkState) }
 
+// tags: session_settings, connection_pool
+func hasSettings(conn *databaseConn, want profile) bool {
+	return conn.Attached != nil && !stateOf(conn).unknown && conn.Profile == want.key
+}
+
 // prepareLink gives the connection the session settings the client expects.
 // Nothing is sent when they already match, which is the common case.
 // tags: session_settings, connection_pool
 func (s *Service) prepareLink(ctx context.Context, conn *databaseConn, want profile) error {
-	state := stateOf(conn)
-	if !state.unknown && conn.Profile == want.key {
+	if hasSettings(conn, want) {
 		return nil
 	}
+	state := stateOf(conn)
 	_, wantsSchema := want.entry("database")
 	if state.schema && !wantsSchema {
 		return errSchemaSelected

@@ -21,6 +21,7 @@ type request struct {
 
 	prepared   *clientStatement // EXECUTE
 	rewriteID  *uint32          // PREPARE: statement id shown to the client
+	recorder   *answerRecorder  // PREPARE: keeps a copy of the answer
 	keepsState bool             // a ping changes no session state
 }
 
@@ -42,6 +43,9 @@ func (s *session) query(ctx context.Context, payload []byte) error {
 	if done, err := s.answerWithoutDatabase(ctx, statement, query); done {
 		return err
 	}
+	if s.canBeginAhead(statement, query) {
+		return s.beginAhead(ctx, statement, query)
+	}
 	return s.run(ctx, &request{statement: statement, query: query, payload: payload, shape: wire.ShapeQuery})
 }
 
@@ -52,7 +56,7 @@ func (s *session) answerWithoutDatabase(ctx context.Context, statement sqlscan.S
 	if refused, err := s.checkAllowed(statement); refused {
 		return true, err
 	}
-	if s.conn != nil {
+	if s.holds() {
 		return false, nil
 	}
 	switch statement.Kind {
@@ -82,7 +86,7 @@ func (s *session) checkAllowed(statement sqlscan.Statement) (bool, error) {
 	if statement.Kind == sqlscan.KindRefused {
 		return true, s.refuse(string(statement.Refusal), refusalCode(statement.Refusal), "42000", refusalMessage(statement))
 	}
-	if s.conn != nil {
+	if s.holds() {
 		return false, nil
 	}
 	name := ""
@@ -173,9 +177,22 @@ func (s *session) run(ctx context.Context, r *request) error {
 		s.observe(r, started, time.Now(), wire.Summary{}, true)
 		return s.reportUnavailable(err)
 	}
+	if s.begun {
+		if err := s.confirmBegin(ctx); err != nil {
+			s.observe(r, started, time.Now(), wire.Summary{}, true)
+			return s.fail(ctx, r, err, wire.Summary{NextSequence: 1})
+		}
+	}
 	acquired := time.Now()
 	s.monitor.running(started, s.conn.Link.ThreadID())
+	changesTables := r.statement.Kind == sqlscan.KindDDL
+	if changesTables {
+		s.service.prepared.forgetAll()
+	}
 	summary, err := s.exchange(ctx, r)
+	if changesTables { // again, for what was learned meanwhile, before the client knows
+		s.service.prepared.forgetAll()
+	}
 	if err != nil {
 		s.observe(r, started, acquired, summary, true)
 		return s.fail(ctx, r, err, summary)
@@ -205,10 +222,7 @@ func (s *session) exchange(ctx context.Context, r *request) (wire.Summary, error
 	first := wire.Summary{NextSequence: 1}
 	link := s.conn.Link
 	if r.statement.ReadsInsertID {
-		control, cancel := context.WithTimeout(ctx, s.service.timeouts.control)
-		err := s.syncInsertID(control)
-		cancel()
-		if err != nil {
+		if err := s.control(ctx, s.syncInsertID); err != nil {
 			return first, err
 		}
 	}
@@ -233,6 +247,9 @@ func (s *session) exchange(ctx context.Context, r *request) (wire.Summary, error
 	if err := s.await(ctx, r.statement.Kind); err != nil {
 		return first, err
 	}
+	if r.recorder != nil {
+		return link.Forward(r.recorder, r.shape, 1, s.service.timeouts.read, r.rewriteID)
+	}
 	return link.Forward(s.client, r.shape, 1, s.service.timeouts.read, r.rewriteID)
 }
 
@@ -244,11 +261,8 @@ func (s *session) await(ctx context.Context, kind sqlscan.Kind) error {
 	if kind == sqlscan.KindDDL {
 		limit = 0 // stopping a schema change half way helps nobody
 	}
-	var gone error
-	err := s.conn.Link.AwaitResponse(ctx, limit, livenessInterval, func() error {
-		gone = s.client.Alive()
-		return gone
-	})
+	s.gone = nil
+	err := s.conn.Link.AwaitResponse(ctx, limit, livenessInterval, s.alive)
 	if err == nil {
 		return nil
 	}
@@ -256,8 +270,8 @@ func (s *session) await(ctx context.Context, kind sqlscan.Kind) error {
 		s.service.killStatement(s.conn.Link.ThreadID())
 	}
 	switch {
-	case gone != nil:
-		return &clientGoneError{cause: gone}
+	case s.gone != nil:
+		return &clientGoneError{cause: s.gone}
 	case errors.Is(err, wire.ErrResponseTimeout):
 		return errTimeLimit
 	}
@@ -342,7 +356,6 @@ func (s *session) follow(ctx context.Context, r *request, summary wire.Summary) 
 		s.status = summary.Status & reportedStatus
 	}
 	s.notes = diagnostics{warnings: summary.Warnings}
-	s.foundRowsPending = false
 	if summary.Err != nil {
 		s.service.queryErrors.Add(1)
 		s.notes.errors = 1
@@ -353,11 +366,15 @@ func (s *session) follow(ctx context.Context, r *request, summary wire.Summary) 
 		s.nextTransaction = false
 		s.resetOnRelease = true
 	}
-	if r.rewriteID != nil { // PREPARE runs nothing
+	if r.rewriteID != nil { // PREPARE runs nothing, so FOUND_ROWS() stays too
 		if summary.Err == nil {
 			s.registerStatement(r.prepared, summary)
 		}
 		return
+	}
+	s.foundRowsPending = false
+	if r.prepared != nil {
+		s.checkPreparedAnswer(r.prepared, summary)
 	}
 	if statement.ReadsConnectionID && s.pinned == "" {
 		s.pinned = "connection_id"
@@ -433,9 +450,12 @@ func (s *session) applySettings(settings []sqlscan.Setting) bool {
 // tags: session_settings, sql_scan
 func (s *session) useSQLMode(mode string) {
 	s.options = scanOptions(s.facts.mariaDB, mode)
-	s.status &^= protocol.ServerStatusNoBackslashEscapes
+	s.status &^= protocol.ServerStatusNoBackslashEscapes | protocol.ServerStatusANSIQuotes
 	if s.options.NoBackslashEscapes {
 		s.status |= protocol.ServerStatusNoBackslashEscapes
+	}
+	if s.options.ANSIQuotes && s.facts.mariaDB {
+		s.status |= protocol.ServerStatusANSIQuotes
 	}
 }
 

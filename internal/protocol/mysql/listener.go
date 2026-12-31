@@ -7,6 +7,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/podopodo/db_accelerator/internal/pollconn"
 )
 
 type ListenerConfig struct {
@@ -176,7 +178,7 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 		sessionCodec, _ := NewCodec(s.config.MaxMessageBytes)
 		loginCodec, _ := NewCodec(min(s.config.MaxMessageBytes, loginMessageBytes))
 		client := &Client{
-			connection:   connection,
+			connection:   pollconn.Wrap(connection),
 			codec:        loginCodec,
 			sessionCodec: sessionCodec,
 			idleTimeout:  s.config.IdleTimeout,
@@ -192,6 +194,7 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 			defer s.active.Add(-1)
 			defer s.removeConnection(client)
 			defer connection.Close()
+			defer pollconn.Session()()
 			if err := s.handler.Handle(serveContext, client); err != nil && s.onError != nil {
 				s.onError(info, err)
 			}

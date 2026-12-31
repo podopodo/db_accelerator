@@ -359,3 +359,29 @@ func writeTestFile(t *testing.T, path, body string) {
 		t.Fatalf("write %s: %v", path, err)
 	}
 }
+
+// tags: config, network_polling
+func TestLowLatencyIsOnUnlessSwitchedOff(t *testing.T) {
+	load := func(content string, environment map[string]string) bool {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "accelerator.yaml")
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(LoadOptions{Path: path, LookupEnv: func(name string) (string, bool) {
+			value, ok := environment[name]
+			return value, ok
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg.Server.LowLatency
+	}
+	const off = "version: 1\nserver:\n  low_latency: false\n"
+	if !load("version: 1\n", nil) || load(off, nil) {
+		t.Error("the file is not followed")
+	}
+	if load("version: 1\n", map[string]string{"DBA_LOW_LATENCY": "false"}) || !load(off, map[string]string{"DBA_LOW_LATENCY": "true"}) {
+		t.Error("the environment is not followed")
+	}
+}

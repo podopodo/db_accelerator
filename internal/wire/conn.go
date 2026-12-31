@@ -38,9 +38,15 @@ type Conn struct {
 	frameLimit int
 	sequence   uint8 // next sequence number expected from, or sent to, the server
 
-	pending  bool // a command was sent and its response is not fully read
-	cursor   bool // the pending command asked for a server-side cursor
-	deadline bool // a read deadline is set on the socket
+	pending bool // a command was sent and its response is not fully read
+	cursor  bool // the pending command asked for a server-side cursor
+
+	// Deadlines set on the socket; zero means none. They stay set between
+	// commands and are moved only when they no longer fit, because setting one
+	// for every command would cost more than parsing its response.
+	readUntil  time.Time
+	writeUntil time.Time
+	interrupt  interrupt
 
 	version   string
 	threadID  uint32
@@ -97,7 +103,10 @@ func (c *Conn) Close() error {
 	c.broken.Store(true)
 	// The raw socket is closed, not the TLS session, because a TLS close first
 	// tries to write an alert and can block on a stalled peer.
-	c.closeOnce.Do(func() { c.closeErr = c.raw.Close() })
+	c.closeOnce.Do(func() {
+		c.closeErr = c.raw.Close()
+		c.interrupt.release()
+	})
 	return c.closeErr
 }
 
@@ -112,8 +121,8 @@ func (c *Conn) Quit() {
 
 // tags: upstream_wire
 // WriteCommand sends one command message starting at sequence 0. timeout
-// limits the whole write; zero means no limit. The response must be read with
-// Forward before the next command.
+// limits the whole write, give or take a quarter; zero means no limit. The
+// response must be read with Forward before the next command.
 func (c *Conn) WriteCommand(payload []byte, timeout time.Duration) error {
 	if err := c.WriteCommandNoReply(payload, timeout); err != nil {
 		return err
@@ -147,11 +156,8 @@ func (c *Conn) writeMessage(payload []byte, timeout time.Duration) error {
 		return c.fail(violation("server sent %d unexpected bytes", c.write-c.read))
 	}
 	c.read, c.write = 0, 0
-	if timeout > 0 {
-		if err := c.raw.SetWriteDeadline(time.Now().Add(timeout)); err != nil {
-			return c.fail(fmt.Errorf("wire: set write deadline: %w", err))
-		}
-		defer func() { _ = c.raw.SetWriteDeadline(time.Time{}) }()
+	if err := c.limitWrite(timeout); err != nil {
+		return err
 	}
 	for {
 		size := min(len(payload), c.frameLimit)
@@ -185,7 +191,7 @@ func (c *Conn) writeFrame(payload []byte) error {
 
 // tags: upstream_wire
 // fill blocks until size unread bytes are contiguous in the buffer. silence is
-// the longest wait for each read; zero means no limit.
+// the longest wait for each read, give or take a quarter; zero means no limit.
 func (c *Conn) fill(size int, silence time.Duration) error {
 	if c.write-c.read >= size {
 		return nil
@@ -197,10 +203,13 @@ func (c *Conn) fill(size int, silence time.Duration) error {
 		c.read = 0
 	}
 	for c.write-c.read < size {
+		var earliest, latest time.Time
 		if silence > 0 {
-			if err := c.setReadDeadline(time.Now().Add(silence)); err != nil {
-				return err
-			}
+			now := time.Now()
+			earliest, latest = now.Add(silence), now.Add(silence+silence/4)
+		}
+		if err := c.limitRead(earliest, latest); err != nil {
+			return err
 		}
 		if err := c.readMore(); err != nil {
 			return c.fail(fmt.Errorf("wire: read from server: %w", err))
@@ -230,20 +239,39 @@ func (c *Conn) readMore() error {
 }
 
 // tags: upstream_wire
-func (c *Conn) setReadDeadline(when time.Time) error {
-	if err := c.raw.SetReadDeadline(when); err != nil {
+// limitRead makes the next read give up at some time from earliest to latest. A
+// zero latest means no limit.
+func (c *Conn) limitRead(earliest, latest time.Time) error {
+	if latest.IsZero() && c.readUntil.IsZero() ||
+		!latest.IsZero() && !c.readUntil.Before(earliest) && !c.readUntil.After(latest) {
+		return nil
+	}
+	if err := c.raw.SetReadDeadline(latest); err != nil {
 		return c.fail(fmt.Errorf("wire: set read deadline: %w", err))
 	}
-	c.deadline = true
+	c.readUntil = latest
 	return nil
 }
 
 // tags: upstream_wire
-func (c *Conn) clearReadDeadline() {
-	if c.deadline {
-		_ = c.raw.SetReadDeadline(time.Time{})
-		c.deadline = false
+// limitWrite makes the next write give up after timeout or up to a quarter
+// later. Zero means no limit.
+func (c *Conn) limitWrite(timeout time.Duration) error {
+	var latest time.Time
+	if timeout > 0 {
+		now := time.Now()
+		if !c.writeUntil.Before(now.Add(timeout)) && !c.writeUntil.After(now.Add(timeout+timeout/4)) {
+			return nil
+		}
+		latest = now.Add(timeout + timeout/4)
+	} else if c.writeUntil.IsZero() {
+		return nil
 	}
+	if err := c.raw.SetWriteDeadline(latest); err != nil {
+		return c.fail(fmt.Errorf("wire: set write deadline: %w", err))
+	}
+	c.writeUntil = latest
+	return nil
 }
 
 // tags: upstream_wire

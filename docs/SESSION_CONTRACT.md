@@ -14,17 +14,26 @@ A client of the pooled listener sees one MySQL session that behaves like a direc
 1. A statement asks the pool for a connection. The one the client used last is preferred, then one that already has the same settings.
 2. If the settings differ, they are applied first. If something would remain from the previous client, the connection is reset with `COM_RESET_CONNECTION`.
 3. The response is forwarded.
-4. The connection goes back unless the client must hold it.
+4. The connection goes back unless the client must hold it. After an insert it stays for up to a millisecond, because a client that goes on at once then needs no extra statement to carry its `LAST_INSERT_ID()` along. This happens only while other connections are free.
 
 A client holds its connection while it has an open transaction, `autocommit=0` work, locked tables, a pending `SET TRANSACTION`, a user variable, a temporary table, a user lock, or other state that cannot be moved. The console lists the reason for each client.
 
 ## Rules that never bend
 
-- A statement is sent once. It is never repeated, even when a connection breaks: the database may have carried it out.
+- A statement is sent once. It is never repeated, even when a connection breaks: the database may have carried it out. The only exception is `BEGIN` as long as no other statement followed it, because a transaction that did nothing is gone with its connection.
 - A transaction runs on one connection. If that connection is lost, the client gets error 1053 and is disconnected, so the rest of the transaction cannot run by itself.
 - A connection whose state is uncertain is closed, never reused.
 - State that was lost with a connection is never replaced by a guess. The client is disconnected instead. Applications already handle this, because a direct connection can break in the same way.
 - An idle connection in the pool holds no state of any client.
+
+## What is answered before the database was asked
+
+Some answers are known in advance. The client gets them at once, which saves the way to the database.
+
+- **`SET` and `USE` with values the database has accepted before.** They are applied before the next statement.
+- **`COMMIT` and `ROLLBACK` without a transaction.**
+- **`BEGIN`, `BEGIN WORK` and `START TRANSACTION`.** The database gets it at the same time. The first statement of the transaction is sent only after the database has confirmed that the transaction began. If it does not, that statement fails, and the client is disconnected. Forms such as `START TRANSACTION READ ONLY` wait for the database.
+- **A `PREPARE` that a client with the same settings has sent in the last minute.** The database prepares the statement when it is executed on a connection for the first time. All remembered answers are dropped when a client of this accelerator changes a table. If another program does, two things can differ from a direct connection until the statement runs once: `PREPARE` still describes the old columns, and a dropped table is reported by `EXECUTE` instead of `PREPARE`. The rows and their columns are always the current ones.
 
 ## Can you rely on transactions?
 

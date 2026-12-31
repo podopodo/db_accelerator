@@ -226,3 +226,66 @@ func TestReadGrowsWithReceivedBytesNotClaimedLength(t *testing.T) {
 		t.Fatalf("allocated %d bytes for a message that never arrived", grown)
 	}
 }
+
+// tags: client_protocol
+func TestIdleDeadlineMovesRarelyAndNeverComesEarly(t *testing.T) {
+	var until, last time.Time
+	moved := 0
+	set := func(at time.Time) error {
+		moved, last = moved+1, at
+		return nil
+	}
+	for range 1000 {
+		if err := keepDeadline(&until, time.Hour, set); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if left := time.Until(last); moved != 1 || left < time.Hour || left > time.Hour+2*maxDeadlineSlack {
+		t.Fatalf("moved %d times, last to %s from now", moved, left)
+	}
+	until = time.Now().Add(time.Hour - time.Second)
+	if _ = keepDeadline(&until, time.Hour, set); moved != 2 {
+		t.Fatal("a deadline that comes too early was kept")
+	}
+}
+
+// Pending looks only a moment ahead although a far deadline is set, and the
+// next command is still awaited with the far one.
+// tags: client_protocol
+func TestPendingWaitsOnlyForItsOwnTime(t *testing.T) {
+	result := make(chan string, 4)
+	running := startTestServer(t, ListenerConfig{MaxConnections: 1, MaxMessageBytes: 1 << 20, IdleTimeout: time.Hour}, func(ctx context.Context, client *Client) error {
+		if _, err := client.ReadCommand(true); err != nil {
+			return err
+		}
+		started := time.Now()
+		pending, err := client.Pending(20 * time.Millisecond)
+		if elapsed := time.Since(started); pending || err != nil || elapsed < 15*time.Millisecond || elapsed > 2*time.Second {
+			result <- "silent client: " + elapsed.String()
+		}
+		if _, err := client.WriteMessage(1, []byte{0}); err != nil {
+			return err
+		}
+		message, err := client.ReadCommand(true)
+		if err != nil {
+			result <- "command after a pause: " + err.Error()
+			return err
+		}
+		result <- string(message.Payload)
+		return nil
+	})
+	connection, codec := dialTestServer(t, running.addr)
+	if _, err := codec.WriteMessage(connection, 0, []byte("one")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := codec.ReadMessage(connection); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if _, err := codec.WriteMessage(connection, 0, []byte("two")); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-result; got != "two" {
+		t.Fatal(got)
+	}
+}

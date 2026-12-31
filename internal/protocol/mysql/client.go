@@ -19,6 +19,10 @@ const (
 
 	// loginMessageBytes bounds memory an unauthenticated peer can make us hold.
 	loginMessageBytes = 64 << 10
+
+	// Deadlines are set up to this much later than asked, so they do not have
+	// to be moved for every statement.
+	maxDeadlineSlack = time.Minute
 )
 
 // ErrDraining tells a session without open work to end because the listener is
@@ -38,6 +42,8 @@ type Client struct {
 	sessionCodec *Codec
 	idleTimeout  time.Duration
 	writeTimeout time.Duration
+	readUntil    time.Time // deadline ReadCommand has set; zero when another one replaced it
+	writeUntil   time.Time
 	info         ConnectionInfo
 	draining     atomic.Bool
 
@@ -71,16 +77,42 @@ func (r clientReader) Read(data []byte) (int, error) {
 		return count, err
 	}
 	c.drainPassed = true
-	if err := c.connection.SetReadDeadline(time.Now().Add(c.idleTimeout)); err != nil {
+	if err := c.limitRead(c.idleTimeout); err != nil {
 		return 0, err
 	}
 	return c.connection.Read(data)
 }
 
+// limitRead makes reads give up after timeout from now.
+// tags: client_protocol
+func (c *Client) limitRead(timeout time.Duration) error {
+	c.readUntil = time.Time{}
+	return c.connection.SetReadDeadline(time.Now().Add(timeout))
+}
+
+// limitIdle is limitRead with the idle timeout and some slack. In most cases
+// the deadline already set still fits.
+// tags: client_protocol
+func (c *Client) limitIdle() error {
+	return keepDeadline(&c.readUntil, c.idleTimeout, c.connection.SetReadDeadline)
+}
+
+// keepDeadline moves the deadline in until, if necessary, to a time that is at
+// least timeout away.
+// tags: client_protocol
+func keepDeadline(until *time.Time, timeout time.Duration, set func(time.Time) error) error {
+	now := time.Now()
+	if !until.Before(now.Add(timeout)) {
+		return nil
+	}
+	*until = now.Add(timeout + min(timeout/4, maxDeadlineSlack))
+	return set(*until)
+}
+
 // ReadMessage reads one message under the current idle deadline.
 // tags: client_protocol
 func (c *Client) ReadMessage() (Message, error) {
-	if err := c.connection.SetReadDeadline(time.Now().Add(c.idleTimeout)); err != nil {
+	if err := c.limitRead(c.idleTimeout); err != nil {
 		return Message{}, err
 	}
 	return c.codec.ReadMessage(c.input())
@@ -91,7 +123,7 @@ func (c *Client) ReadMessage() (Message, error) {
 // tags: client_protocol, server_shutdown
 func (c *Client) ReadCommand(mayLeave bool) (Message, error) {
 	for {
-		if err := c.connection.SetReadDeadline(time.Now().Add(c.idleTimeout)); err != nil {
+		if err := c.limitIdle(); err != nil {
 			return Message{}, err
 		}
 		// The flag is set before the drain interrupts the deadline, so one of
@@ -111,6 +143,7 @@ func (c *Client) ReadCommand(mayLeave bool) (Message, error) {
 			}
 			if !c.drainPassed {
 				c.drainPassed = true
+				c.readUntil = time.Time{}
 				continue
 			}
 		}
@@ -133,7 +166,7 @@ func (c *Client) peek(within time.Duration) (bool, error) {
 	if c.input().Buffered() > 0 {
 		return true, nil
 	}
-	if err := c.connection.SetReadDeadline(time.Now().Add(within)); err != nil {
+	if err := c.limitRead(within); err != nil {
 		return false, err
 	}
 	c.waiting = true
@@ -156,6 +189,7 @@ func (c *Client) interrupt() {
 // tags: client_protocol, auth
 func (c *Client) Authenticated(idleTimeout time.Duration) {
 	c.idleTimeout = idleTimeout
+	c.readUntil = time.Time{}
 	if c.sessionCodec != nil {
 		c.codec = c.sessionCodec
 	}
@@ -225,7 +259,7 @@ func (w deadlineWriter) Write(data []byte) (int, error) {
 	if timeout <= 0 {
 		timeout = w.client.idleTimeout
 	}
-	if err := w.client.connection.SetWriteDeadline(time.Now().Add(timeout)); err != nil {
+	if err := keepDeadline(&w.client.writeUntil, timeout, w.client.connection.SetWriteDeadline); err != nil {
 		return 0, err
 	}
 	return w.client.connection.Write(data)
@@ -258,6 +292,7 @@ func (c *Client) UpgradeTLS(ctx context.Context, config *tls.Config) error {
 	}
 	c.connection = secure
 	c.reader = nil
+	c.readUntil, c.writeUntil = time.Time{}, time.Time{}
 	return nil
 }
 

@@ -451,9 +451,17 @@ func TestIntegrationLostInsertIDEndsTheSession(t *testing.T) {
 	client.expect("SELECT LAST_INSERT_ID()", "1")
 	l.proxy.cutBefore("SELECT LAST_INSERT_ID(), LAST_INSERT_ID(0)")
 	client.exec("INSERT INTO t (v) VALUES (2)") // the database confirmed it
-	if _, err := client.try("SELECT LAST_INSERT_ID()"); err == nil {
-		t.Fatal("the client got the id of an earlier insert")
+	eventually(t, "the accelerator has tried to read the id", func() bool { return l.service.database.Stats().InUse == 0 })
+	client.exec("BEGIN") // does not need it
+	client.exec("UPDATE t SET v = 3 WHERE id = 1")
+	var lost *wire.ServerError
+	if _, err := client.try("SELECT LAST_INSERT_ID()"); !errors.As(err, &lost) || lost.State != "08S01" || !strings.Contains(lost.Message, "LAST_INSERT_ID()") {
+		t.Fatalf("the client got the id of an earlier insert, or an unclear error: %v", err)
 	}
+	if _, err := client.try("SELECT 1"); err == nil {
+		t.Fatal("the session went on outside its transaction")
+	}
+	l.client(nil).expect("SELECT v FROM t WHERE id = 1", "1")
 	l.proxy.cutBefore("")
 	l.client(nil).expect("SELECT COUNT(*) FROM t", "2")
 }

@@ -3,7 +3,6 @@ package gateway
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -20,7 +19,7 @@ const (
 	// that normally follows SQL_CALC_FOUND_ROWS at once.
 	foundRowsGrace = 2 * time.Second
 
-	reportedStatus = protocol.ServerStatusAutocommit | protocol.ServerStatusInTransaction | protocol.ServerStatusNoBackslashEscapes
+	reportedStatus = protocol.ServerStatusAutocommit | protocol.ServerStatusInTransaction | protocol.ServerStatusNoBackslashEscapes | protocol.ServerStatusANSIQuotes
 )
 
 // errSessionLost ends a client session whose transaction or other state went
@@ -57,13 +56,20 @@ type session struct {
 	notes    diagnostics
 	sql      string // text of the command being served, when it has one
 
+	// alive checks for await whether the client is still there and leaves the
+	// answer in gone. It is made once, not for every statement.
+	alive func() error
+	gone  error
+
 	// conn is the leased connection. Between commands it is kept only while
-	// holding reports a reason.
+	// holding reports a reason, or for a moment when lingering.
 	conn             *databaseConn
+	lingering        bool
 	held             string // reason reported to the operator
 	last             *databaseConn
 	pinned           string // state no other connection has, until disconnect
 	tableLock        bool
+	begun            bool // the client was told that BEGIN succeeded; the database was not heard yet
 	nextTransaction  bool // SET TRANSACTION waits for the next transaction
 	foundRowsPending bool
 	resetOnRelease   bool
@@ -75,6 +81,7 @@ type session struct {
 	insertSynced bool
 	insertUnread bool // the connection may know a newer value than insertID
 	insertDirty  bool
+	insertLost   bool // the value went away with a connection
 
 	statements     map[uint32]*clientStatement
 	lastStatement  *clientStatement // result of the latest PREPARE; nil if it failed
@@ -85,12 +92,9 @@ type session struct {
 // tags: gateway_session, session_settings
 func (s *session) restoreLogin() {
 	s.settings = s.login
-	s.options = scanOptions(s.facts.mariaDB, s.loginMode)
 	s.status = protocol.ServerStatusAutocommit
-	if s.options.NoBackslashEscapes {
-		s.status |= protocol.ServerStatusNoBackslashEscapes
-	}
-	s.insertID = 0
+	s.useSQLMode(s.loginMode)
+	s.insertID, s.insertLost = 0, false
 	s.notes = diagnostics{}
 	clear(s.statements)
 	s.lastStatement = nil
@@ -131,6 +135,15 @@ func (s *session) serve(ctx context.Context) error {
 				if err := s.settle(ctx); err != nil {
 					return err
 				}
+			}
+		}
+		if s.lingering {
+			waiting, err := s.client.Pending(insertIDGrace)
+			if err != nil {
+				return err
+			}
+			if !waiting {
+				s.release(ctx)
 			}
 		}
 		message, err := s.client.ReadCommand(!s.openWork())
@@ -243,6 +256,10 @@ func (s *session) holding() string {
 	return ""
 }
 
+// holds reports whether the session has a connection with state of the client.
+// tags: gateway_session, connection_pool
+func (s *session) holds() bool { return s.conn != nil && !s.lingering }
+
 // heldFor is holding for a session that has a connection.
 // tags: gateway_session, session_list
 func (s *session) heldFor() string {
@@ -255,22 +272,23 @@ func (s *session) heldFor() string {
 // take makes sure the session has a leased connection with its settings.
 // tags: gateway_session, connection_pool, admission
 func (s *session) take(ctx context.Context, bytes int) error {
+	if s.lingering && !hasSettings(s.conn, s.settings) {
+		s.release(ctx)
+	}
+	s.lingering = false
 	if s.conn != nil {
 		return nil
 	}
-	waiting, cancel := context.WithTimeout(ctx, s.service.timeouts.queue)
-	defer cancel()
-	conn, err := s.service.lease(waiting, databaseWant{
-		FoundRows: s.foundRows,
-		Profile:   s.settings.key,
-		Prefer:    s.last,
-		Bytes:     int64(bytes),
-	}, s.settings)
-	if err != nil {
-		return err
+	want := databaseWant{FoundRows: s.foundRows, Profile: s.settings.key, Prefer: s.last, Bytes: int64(bytes)}
+	conn := s.service.database.Take(want)
+	if conn == nil || !hasSettings(conn, s.settings) {
+		var err error
+		if conn, err = s.service.lease(ctx, conn, want, s.settings); err != nil {
+			return err
+		}
 	}
 	s.conn, s.last = conn, conn
-	s.insertSynced = s.insertID == 0
+	s.insertSynced = s.insertID == 0 && !s.insertLost
 	s.insertDirty, s.insertUnread = false, false
 	return nil
 }
@@ -286,41 +304,65 @@ func (s *session) settle(ctx context.Context) error {
 	if s.conn.Link.Broken() {
 		return s.dropConnection()
 	}
-	control, cancel := context.WithTimeout(ctx, s.service.timeouts.control)
-	defer cancel()
 	if s.notes.errors > 0 || (s.notes.warnings > 0 && s.holding() == "") {
-		if err := s.readDiagnostics(control); err != nil {
+		if err := s.control(ctx, s.readDiagnostics); err != nil {
 			return s.dropConnection()
 		}
 	}
 	if reason := s.holding(); reason != "" {
-		if s.held != reason {
-			s.service.recordHold(s.held, reason)
-			s.held = reason
-		}
+		s.recordHeld(reason)
 		return nil
 	}
+	if s.insertDirty && !s.resetOnRelease && s.service.database.Spare() {
+		s.linger()
+		return nil
+	}
+	s.release(ctx)
+	return nil
+}
+
+// release returns the connection to the pool without anything of the client.
+// tags: gateway_session, connection_pool
+func (s *session) release(ctx context.Context) {
 	if s.insertDirty {
-		if err := s.readInsertID(control); err != nil {
-			return s.dropConnection()
+		if err := s.control(ctx, s.readInsertID); err != nil {
+			_ = s.dropConnection() // nothing is held, so only the id is lost
+			return
 		}
 	}
 	if s.resetOnRelease {
 		stateOf(s.conn).unknown = true
 	}
 	s.service.database.Release(s.letGo())
-	return nil
+}
+
+// recordHeld tells the operator why the client keeps its connection. An empty
+// reason means that it does not.
+// tags: gateway_session, session_list, metrics
+func (s *session) recordHeld(reason string) {
+	if s.held != reason {
+		s.service.recordHold(s.held, reason)
+		s.held = reason
+	}
+}
+
+// control runs a step of the gateway's own on the leased connection, within the
+// time allowed for these.
+// tags: gateway_session
+func (s *session) control(ctx context.Context, step func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, s.service.timeouts.control)
+	defer cancel()
+	return step(ctx)
 }
 
 // letGo ends the session's claim on its connection and returns it.
 // tags: gateway_session, connection_pool
 func (s *session) letGo() *databaseConn {
 	conn := s.conn
-	if s.held != "" {
-		s.service.recordHold(s.held, "")
-		s.held = ""
-	}
+	s.recordHeld("")
 	s.conn = nil
+	s.lingering = false
+	s.begun = false
 	s.pinned = ""
 	s.tableLock = false
 	s.nextTransaction = false
@@ -331,11 +373,12 @@ func (s *session) letGo() *databaseConn {
 }
 
 // dropConnection closes a connection that can no longer be used. It returns
-// errSessionLost when client state went with it. An unread LAST_INSERT_ID() is
-// such state: the client would get the one of an earlier insert.
+// errSessionLost when client state went with it. A LAST_INSERT_ID() that was not
+// read yet ends the session later, if the client asks for it.
 // tags: gateway_session, failure_recovery
 func (s *session) dropConnection() error {
-	lost := s.holding() != "" || s.insertUnread
+	lost := s.holding() != ""
+	s.insertLost = s.insertLost || s.insertUnread
 	s.service.database.Discard(s.letGo())
 	s.last = nil
 	if lost {
@@ -366,55 +409,9 @@ func (s *session) readDiagnostics(ctx context.Context) error {
 	return nil
 }
 
-// readInsertID moves LAST_INSERT_ID() from the connection to the session and
-// clears it there. A value of 0 means the insert used an explicit id, which
-// leaves the client's earlier value in place.
-// tags: gateway_session, insert_id
-func (s *session) readInsertID(ctx context.Context) error {
-	rows, err := s.conn.Link.QueryRows(ctx, "SELECT LAST_INSERT_ID(), LAST_INSERT_ID(0)", 1)
-	if err != nil {
-		return err
-	}
-	if len(rows) != 1 || len(rows[0]) != 2 {
-		return errors.New("unexpected LAST_INSERT_ID() result")
-	}
-	value, err := strconv.ParseUint(text(rows[0][0]), 10, 64)
-	if err != nil {
-		return fmt.Errorf("read LAST_INSERT_ID(): %w", err)
-	}
-	if value != 0 || s.insertSynced {
-		s.insertID = value
-	}
-	s.insertDirty, s.insertUnread = false, false
-	s.insertSynced = s.insertID == 0
-	return nil
-}
-
-// syncInsertID gives the connection the client's LAST_INSERT_ID() before a
-// statement that reads it.
-// tags: gateway_session, insert_id
-func (s *session) syncInsertID(ctx context.Context) error {
-	if s.insertSynced {
-		return nil
-	}
-	if s.insertDirty {
-		if err := s.readInsertID(ctx); err != nil {
-			return err
-		}
-	}
-	if s.insertID != 0 {
-		if _, err := s.conn.Link.Exec(ctx, "SET last_insert_id="+formatUint(s.insertID)); err != nil {
-			return err
-		}
-		s.insertDirty = true
-	}
-	s.insertSynced = true
-	return nil
-}
-
 // tags: gateway_session
 func (s *session) ping(ctx context.Context) error {
-	if s.conn == nil && s.service.upstreamRecentlyAlive() {
+	if !s.holds() && s.service.upstreamRecentlyAlive() {
 		_, err := s.client.WriteMessage(1, protocol.OKPayload(0, 0, s.status, 0))
 		return err
 	}
@@ -453,10 +450,15 @@ func (s *session) abandon() {
 	if s.conn == nil {
 		return
 	}
+	if s.lingering {
+		s.release(context.Background())
+		return
+	}
+	begun := s.begun // the connection still owes an answer
 	conn := s.letGo()
 	ctx, cancel := context.WithTimeout(context.Background(), s.service.timeouts.control)
 	defer cancel()
-	if conn.Link.Broken() || s.service.resetLink(ctx, conn) != nil {
+	if begun || conn.Link.Broken() || s.service.resetLink(ctx, conn) != nil {
 		s.service.resetDiscards.Add(1)
 		s.service.database.Discard(conn)
 		return

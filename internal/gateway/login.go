@@ -172,6 +172,10 @@ func (s *Service) newSession(ctx context.Context, client *protocol.Client, facts
 		statements:   make(map[uint32]*clientStatement),
 		monitor:      newSessionMonitor(client, response),
 	}
+	created.alive = func() error {
+		created.gone = client.Alive()
+		return created.gone
+	}
 	if err := created.logIn(ctx, response); err != nil {
 		return nil, err
 	}

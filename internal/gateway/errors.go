@@ -57,6 +57,8 @@ func clientError(err error) (uint16, string, string) {
 		return 3024, "HY000", "Query execution was interrupted: " + errTimeLimit.Error()
 	case errors.Is(err, pool.ErrClosed), errors.Is(err, context.Canceled):
 		return 1053, "08S01", "Server shutdown in progress"
+	case errors.Is(err, errInsertIDLost):
+		return 1053, "08S01", "Lost connection to MySQL server: " + errInsertIDLost.Error() + "; the statement was not run"
 	case errors.Is(err, errResponseLost):
 		return 1053, "08S01", "Lost connection to MySQL server during query: " + errResponseLost.Error()
 	default:

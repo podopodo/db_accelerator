@@ -9,6 +9,8 @@ import (
 	"net"
 	"strings"
 
+	"github.com/podopodo/db_accelerator/internal/pollconn"
+
 	protocol "github.com/podopodo/db_accelerator/internal/protocol/mysql"
 )
 
@@ -53,7 +55,7 @@ func Dial(ctx context.Context, config Config) (*Conn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("wire: dial: %w", err)
 	}
-	c := newConn(raw)
+	c := newConn(pollconn.Wrap(raw))
 	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
 	err = c.handshake(ctx, config)
 	if !stop() {

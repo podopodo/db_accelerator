@@ -87,7 +87,7 @@ def last_result(out):
 def sysbench(side, script, threads, seconds, *options, command="run"):
     host, port = HOSTS[side]
     out = run("docker", "run", "--rm", "--network", "dba-bench-sql_default", "--cpus", "6", "--ulimit", "nofile=65536:65536",
-              "--sysctl", "net.ipv4.ip_local_port_range=1024 65535", "-v", f"{HERE.as_posix()}/request.lua:/request.lua:ro", "severalnines/sysbench",
+              "--sysctl", "net.ipv4.ip_local_port_range=1024 65535", *[part for name in ("request.lua", "prepared.lua") for part in ("-v", f"{HERE.as_posix()}/{name}:/{name}:ro")], "severalnines/sysbench",
               "sysbench", script, f"--mysql-host={host}", f"--mysql-port={port}", "--mysql-user=bench", f"--mysql-password={PASSWORD}", "--mysql-db=bench",
               f"--threads={threads}", f"--time={seconds}", "--events=0", "--histogram=on", "--table_size=50000", *options, command, check=False)
     if command != "run":
@@ -128,6 +128,7 @@ def latency():
     start_sql()
     loads = {
         "one read, 1 client": ("oltp_point_select", 1), "one read, 16 clients": ("oltp_point_select", 16),
+        "prepare, read, close, 1 client": ("/prepared.lua", 1), "prepare, read, close, 16 clients": ("/prepared.lua", 16),
         "transaction with 18 statements, 1 client": ("oltp_read_write", 1), "transaction with 18 statements, 16 clients": ("oltp_read_write", 16),
         "connect, read, write in a transaction, leave, 1 client": ("/request.lua", 1), "connect, read, write in a transaction, leave, 16 clients": ("/request.lua", 16),
     }

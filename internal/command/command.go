@@ -21,6 +21,7 @@ import (
 	"github.com/podopodo/db_accelerator/internal/benchmark"
 	"github.com/podopodo/db_accelerator/internal/buildinfo"
 	"github.com/podopodo/db_accelerator/internal/config"
+	"github.com/podopodo/db_accelerator/internal/pollconn"
 	"github.com/podopodo/db_accelerator/internal/upstream"
 )
 
@@ -274,6 +275,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	application := app.New(cfg, secrets, logger)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go pollconn.Govern(ctx, cfg.Server.LowLatency)
 
 	fmt.Fprintf(stdout, "Database Accelerator %s starting\n", buildinfo.Version)
 	if err := application.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {

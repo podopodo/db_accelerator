@@ -38,27 +38,27 @@ func TestForwardResponses(t *testing.T) {
 		},
 		{
 			name: "rows", packets: [][]byte{{2}, columnPayload("a"), columnPayload("b"), eofPayload(2, 0), rowPayload("1", "x"), {0xfb, 0xfb}, eofPayload(inTransaction, 4)},
-			want: Summary{ResultSets: 1, Rows: 2, Status: inTransaction, Warnings: 4, StatusKnown: true},
+			want: Summary{ResultSets: 1, ResultColumns: 2, Rows: 2, Status: inTransaction, Warnings: 4, StatusKnown: true},
 		},
 		{
 			name: "no rows", packets: [][]byte{{1}, columnPayload("a"), eofPayload(2, 0), eofPayload(2, 0)},
-			want: Summary{ResultSets: 1, Status: 2, StatusKnown: true},
+			want: Summary{ResultSets: 1, ResultColumns: 1, Status: 2, StatusKnown: true},
 		},
 		{
 			name: "rows that look like markers", packets: [][]byte{{1}, columnPayload("a"), eofPayload(2, 0), hugeColumn, {0x00, 0x00, 1, 0, 0, 0}, {0xfb}, {0x00}, eofPayload(2, 0)},
-			want: Summary{ResultSets: 1, Rows: 4, Status: 2, StatusKnown: true},
+			want: Summary{ResultSets: 1, ResultColumns: 1, Rows: 4, Status: 2, StatusKnown: true},
 		},
 		{
 			name: "error replaces a row", packets: [][]byte{{1}, columnPayload("a"), eofPayload(2, 0), rowPayload("1"), failure},
-			want: Summary{ResultSets: 1, Rows: 1, Status: 2, Err: &ServerError{1317, "70100", "Query execution was interrupted"}},
+			want: Summary{ResultSets: 1, ResultColumns: 1, Rows: 1, Status: 2, Err: &ServerError{1317, "70100", "Query execution was interrupted"}},
 		},
 		{
 			name: "error replaces a definition", packets: [][]byte{{2}, columnPayload("a"), failure},
-			want: Summary{ResultSets: 1, Err: &ServerError{1317, "70100", "Query execution was interrupted"}},
+			want: Summary{ResultSets: 1, ResultColumns: 2, Err: &ServerError{1317, "70100", "Query execution was interrupted"}},
 		},
 		{
 			name: "error replaces the first EOF", packets: [][]byte{{1}, columnPayload("a"), failure},
-			want: Summary{ResultSets: 1, Err: &ServerError{1317, "70100", "Query execution was interrupted"}},
+			want: Summary{ResultSets: 1, ResultColumns: 1, Err: &ServerError{1317, "70100", "Query execution was interrupted"}},
 		},
 		{
 			name: "two result sets and a final OK", packets: [][]byte{
@@ -66,13 +66,13 @@ func TestForwardResponses(t *testing.T) {
 				{1}, columnPayload("b"), eofPayload(2|statusMoreResults, 0), rowPayload("3"), eofPayload(2|statusMoreResults, 0),
 				okPayload(7, 0, 2, 1),
 			},
-			want: Summary{OK: true, AffectedRows: 7, ResultSets: 2, Rows: 1, Status: 2, Warnings: 1, StatusKnown: true},
+			want: Summary{OK: true, AffectedRows: 7, ResultSets: 2, ResultColumns: 1, Rows: 1, Status: 2, Warnings: 1, StatusKnown: true},
 		},
 		{
 			name: "error after a result set", packets: [][]byte{
 				{1}, columnPayload("a"), eofPayload(2|statusMoreResults, 0), rowPayload("1"), eofPayload(2|statusMoreResults, 0), failure,
 			},
-			want: Summary{ResultSets: 1, Rows: 1, Status: 2 | statusMoreResults, Err: &ServerError{1317, "70100", "Query execution was interrupted"}},
+			want: Summary{ResultSets: 1, ResultColumns: 1, Rows: 1, Status: 2 | statusMoreResults, Err: &ServerError{1317, "70100", "Query execution was interrupted"}},
 		},
 		{
 			name: "prepare without parameters or columns", shape: ShapePrepare, packets: [][]byte{prepareOK(7, 0, 0, 1)},

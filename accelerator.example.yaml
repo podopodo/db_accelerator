@@ -13,6 +13,7 @@ server:
   admin_token_env: DBA_ADMIN_TOKEN
   shutdown_timeout: 15s
   data_dir: ./data
+  low_latency: true
 
 upstream:
   enabled: false

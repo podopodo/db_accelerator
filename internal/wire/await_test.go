@@ -8,6 +8,8 @@ import (
 	"net"
 	"testing"
 	"time"
+
+	protocol "github.com/podopodo/db_accelerator/internal/protocol/mysql"
 )
 
 // tags: upstream_wire
@@ -263,4 +265,97 @@ func TestForwardLeavesNoDeadlineBehind(t *testing.T) {
 			t.Fatalf("after %s: %v", delay, err)
 		}
 	}
+}
+
+// A connection registers with a context once, however many statements run under
+// it, and forgets it when it moves to another one or closes.
+// tags: upstream_wire
+func TestInterruptFollowsTheContextOfTheConnection(t *testing.T) {
+	client, server := socketPair(t)
+	c := newConn(client)
+	first, cancelFirst := context.WithCancel(context.Background())
+	second, cancelSecond := context.WithCancel(context.Background())
+	defer cancelSecond()
+	answer := func(ctx context.Context) {
+		t.Helper()
+		if err := c.WriteCommand([]byte{protocol.CommandPing}, time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := server.Write(newFrames(1).add(okPayload(0, 0, 2, 0)).data); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.AwaitResponse(ctx, time.Minute, time.Minute, func() error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Forward(nil, ShapeSimple, 1, time.Second, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	answer(first)
+	registered := c.interrupt.done
+	answer(first)
+	if c.interrupt.done != registered || registered != first.Done() {
+		t.Fatal("the second wait registered again")
+	}
+	answer(second)
+	cancelFirst() // no longer concerns this connection
+	time.Sleep(10 * time.Millisecond)
+	answer(second)
+
+	// The context ends between two waits, and during one.
+	answer(context.Background())
+	if err := c.AwaitResponse(first, 0, 0, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("wait under an ended context: %v", err)
+	}
+	answer(second)
+	time.AfterFunc(10*time.Millisecond, cancelSecond)
+	if err := c.AwaitResponse(second, 0, 0, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("wait under a context that ends: %v", err)
+	}
+	answer(context.Background())
+
+	third, cancelThird := context.WithCancel(context.Background())
+	answer(third)
+	_ = c.Close()
+	if c.interrupt.stop() {
+		t.Fatal("a closed connection stayed registered with its context")
+	}
+	cancelThird()
+}
+
+// Deadlines move only when the current one no longer fits.
+// tags: upstream_wire
+func TestDeadlinesAreKeptBetweenCommands(t *testing.T) {
+	raw := &countingDeadlines{}
+	c := newConn(raw)
+	for range 100 {
+		if err := c.limitWrite(time.Minute); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if raw.set != 1 || time.Until(raw.last) < time.Minute {
+		t.Fatalf("%d deadlines, the last in %s", raw.set, time.Until(raw.last))
+	}
+	_ = c.limitWrite(time.Second) // much earlier
+	_ = c.limitWrite(time.Minute) // much later
+	if raw.set != 3 {
+		t.Fatalf("%d deadlines after two different limits", raw.set)
+	}
+	for range 2 {
+		if err := c.limitWrite(0); err != nil || !raw.last.IsZero() || raw.set != 4 {
+			t.Fatalf("no limit: %v %s, set %d times", err, raw.last, raw.set)
+		}
+	}
+}
+
+type countingDeadlines struct {
+	memoryConn
+	set  int
+	last time.Time
+}
+
+// tags: testkit
+func (c *countingDeadlines) SetWriteDeadline(until time.Time) error {
+	c.set, c.last = c.set+1, until
+	return nil
 }

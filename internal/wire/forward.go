@@ -40,14 +40,15 @@ type Summary struct {
 	Warnings     uint16       // from the last OK/EOF; valid when StatusKnown
 	// StatusKnown is false when the response ended with ERR or failed, and for
 	// a prepared statement without parameters and columns.
-	StatusKnown  bool
-	ResultSets   int
-	Rows         uint64 // rows in the last result set
-	Bytes        uint64 // bytes written to the sink, headers included
-	StatementID  uint32 // ShapePrepare only; the server's own id
-	Parameters   uint16 // ShapePrepare only
-	Columns      uint16 // ShapePrepare only
-	NextSequence uint8  // sequence number after the last forwarded packet
+	StatusKnown   bool
+	ResultSets    int
+	Rows          uint64 // rows in the last result set
+	Bytes         uint64 // bytes written to the sink, headers included
+	ResultColumns uint64 // of the first result set
+	StatementID   uint32 // ShapePrepare only; the server's own id
+	Parameters    uint16 // ShapePrepare only
+	Columns       uint16 // ShapePrepare only
+	NextSequence  uint8  // sequence number after the last forwarded packet
 	// PartialPacket is set when Forward failed after writing part of a packet:
 	// nothing valid can follow on the sink. When false after a server failure,
 	// the sink is at a packet boundary and an ERR packet numbered NextSequence
@@ -116,7 +117,6 @@ func (t *transfer) run(shape ResponseShape) (Summary, error) {
 			c.broken.Store(true)
 		}
 	}
-	c.clearReadDeadline()
 	if !t.sinkFailed {
 		// Packets accepted before a server failure are still valid.
 		flushError := t.flush()
@@ -184,7 +184,9 @@ func (t *transfer) resultSet(head []byte) (more bool, err error) {
 	if err := t.accept(); err != nil {
 		return false, err
 	}
-	t.summary.ResultSets++
+	if t.summary.ResultSets++; t.summary.ResultSets == 1 {
+		t.summary.ResultColumns = columns
+	}
 	t.summary.Rows = 0
 	if failed, err := t.definitions(columns); err != nil || failed {
 		return false, err

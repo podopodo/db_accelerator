@@ -157,6 +157,32 @@ func janitorInterval(config Config) time.Duration {
 	return max(shortest/2, 10*time.Millisecond)
 }
 
+// Take leases an idle connection if there is one that can be used at once. It
+// returns nil in every other case, which Acquire deals with.
+// tags: connection_pool
+func (p *Pool[T]) Take(want Want[T]) *Conn[T] {
+	now := p.now()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || p.waiters.Len() > 0 {
+		return nil
+	}
+	index := p.findIdleLocked(want)
+	if index < 0 || p.expired(p.idle[index], now) || p.staleLocked(p.idle[index], now) {
+		return nil
+	}
+	return p.leaseIdleLocked(index)
+}
+
+// Spare reports whether the next request finds a connection, or room for one,
+// without the ones that are leased now.
+// tags: connection_pool, admission
+func (p *Pool[T]) Spare() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.waiters.Len() == 0 && p.stalled.Len() == 0 && (len(p.idle) > 0 || p.open < p.config.MaxOpen)
+}
+
 // Acquire leases a connection. Requests wait first-in first-out when every
 // connection is busy. The caller must hand the lease back with Release or
 // Discard exactly once.
@@ -266,10 +292,19 @@ func (p *Pool[T]) removeWaiterLocked(entry *list.Element) *waiter[T] {
 	return waiting
 }
 
-// takeIdleLocked prefers the client's previous connection, then one that
-// already has the right session settings, then the most recently used one.
 // tags: connection_pool
 func (p *Pool[T]) takeIdleLocked(want Want[T]) *Conn[T] {
+	if index := p.findIdleLocked(want); index >= 0 {
+		return p.leaseIdleLocked(index)
+	}
+	return nil
+}
+
+// findIdleLocked prefers the client's previous connection, then one that
+// already has the right session settings, then the most recently used one. It
+// returns -1 when no idle connection fits.
+// tags: connection_pool
+func (p *Pool[T]) findIdleLocked(want Want[T]) int {
 	best := -1
 	for index := len(p.idle) - 1; index >= 0; index-- {
 		candidate := p.idle[index]
@@ -287,11 +322,13 @@ func (p *Pool[T]) takeIdleLocked(want Want[T]) *Conn[T] {
 			break
 		}
 	}
-	if best < 0 {
-		return nil
-	}
-	conn := p.idle[best]
-	p.idle = append(p.idle[:best], p.idle[best+1:]...)
+	return best
+}
+
+// tags: connection_pool
+func (p *Pool[T]) leaseIdleLocked(index int) *Conn[T] {
+	conn := p.idle[index]
+	p.idle = append(p.idle[:index], p.idle[index+1:]...)
 	p.leaseLocked()
 	conn.leased = true
 	return conn
@@ -314,7 +351,7 @@ func (p *Pool[T]) validate(ctx context.Context, conn *Conn[T], want Want[T]) (*C
 	now := p.now()
 	if p.expired(conn, now) {
 		conn.Link.Quit()
-	} else if !p.doubted(conn) && (p.config.ValidateAfter <= 0 || now.Sub(conn.idleSince) < p.config.ValidateAfter) {
+	} else if !p.stale(conn, now) {
 		return conn, nil
 	} else if err := conn.Link.Ping(ctx); err == nil && !conn.Link.Broken() {
 		return conn, nil
@@ -328,13 +365,20 @@ func (p *Pool[T]) validate(ctx context.Context, conn *Conn[T], want Want[T]) (*C
 	return p.openSlot(ctx, want)
 }
 
-// doubted reports whether another connection broke since conn was last used. A
-// restart or failover closes all of them at once.
 // tags: connection_pool, failure_recovery
-func (p *Pool[T]) doubted(conn *Conn[T]) bool {
+func (p *Pool[T]) stale(conn *Conn[T], now time.Time) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return !p.doubtedAt.IsZero() && !conn.idleSince.After(p.doubtedAt)
+	return p.staleLocked(conn, now)
+}
+
+// staleLocked reports whether conn must be checked before use: it was idle for
+// long, or another connection broke since it was last used. A restart or
+// failover closes all of them at once.
+// tags: connection_pool, failure_recovery
+func (p *Pool[T]) staleLocked(conn *Conn[T], now time.Time) bool {
+	return !p.doubtedAt.IsZero() && !conn.idleSince.After(p.doubtedAt) ||
+		p.config.ValidateAfter > 0 && now.Sub(conn.idleSince) >= p.config.ValidateAfter
 }
 
 // tags: connection_pool
