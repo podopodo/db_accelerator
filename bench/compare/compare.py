@@ -268,10 +268,16 @@ def saved(app, name):
     return int(sql(app, f"SELECT COUNT(*) FROM {where}"))
 
 
+# forget removes what visitors wrote. Otherwise pages get longer with every
+# measurement, and the side that comes second has more work.
+# tags: benchmark_web
+def forget(app):
+    sql(app, "DELETE FROM wp_posts WHERE post_title LIKE 'Bench %'" if app == "wordpress" else "DELETE FROM comments; DELETE FROM activities")
+
+
 # tags: benchmark_web, wordpress
 def install_wordpress():
-    if sql("wordpress", "SHOW TABLES LIKE 'wp_posts'"):
-        return
+    wait_for_sites("wordpress", "/wp-admin/install.php")  # the containers copy WordPress first
     wp = lambda *arguments, text=None: compose("wordpress", "run", "--rm", "-T", "setup", "wp", *arguments, text=text)
     wp("core", "install", "--url=http://bench.test", "--title=Bench", "--admin_user=admin", "--admin_password=bench-only-admin", "--admin_email=admin@example.com", "--skip-email")
     wp("post", "generate", "--count=100", "--post_content", text="Lorem ipsum dolor sit amet, consectetur adipiscing elit. " * 60)
@@ -281,15 +287,15 @@ def install_wordpress():
 # tags: benchmark_web, bookstack
 def install_bookstack():
     wait_for_sites("bookstack", "/login")
-    if sql("bookstack", "SELECT COUNT(*) FROM api_tokens").strip() == "0":
-        secret = run("docker", "exec", "dba-bench-bookstack-accel-1", "php", "-r", 'echo password_hash("bench-only-secret", PASSWORD_BCRYPT);').strip()
-        sql("bookstack", f"INSERT INTO api_tokens (name, token_id, secret, user_id, expires_at, created_at, updated_at) VALUES ('bench', 'bench-token', '{secret}', 1, '2099-01-01', NOW(), NOW())")
+    secret = run("docker", "exec", "dba-bench-bookstack-accel-1", "php", "-r", 'echo password_hash("bench-only-secret", PASSWORD_BCRYPT);').strip()
+    sql("bookstack", f"INSERT INTO api_tokens (name, token_id, secret, user_id, expires_at, created_at, updated_at) VALUES ('bench', 'bench-token', '{secret}', 1, '2099-01-01', NOW(), NOW())")
 
 
 # website compares one application: page times, visitors at once, a restart.
 # tags: benchmark_web
 def website(app, steps):
     result = {}
+    compose(app, "--profile", "*", "down", "-v")  # results must not depend on earlier runs
     up(app, DB_CONNECTIONS=151, POOL=50)
     install_wordpress() if app == "wordpress" else install_bookstack()
     wait_for_sites(app, "/login" if app == "bookstack" else "/")
@@ -314,6 +320,7 @@ def website(app, steps):
         row = {"visitors": visitors}
         for side in HOSTS:
             only(app, side)
+            forget(app)
             name = f"{side}-{visitors}-{int(time.time())}"
             row[side] = k6(app, [side], VISITORS=visitors, PAUSE=2, SECONDS=12, RUN=name)[side]
             row[side]["saved_in_database"] = saved(app, name)
@@ -362,6 +369,7 @@ def main():
         result = tests[name]()
         report = json.loads(out.read_text("utf8")) if out.exists() else {}
         report["environment"], report[name] = environment(), result
+        report.setdefault("commits", {})[name] = report["environment"].pop("commit")
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(report, indent=1) + "\n", "utf8", newline="\n")
         print(f"{name}: {time.time() - began:.0f} s, saved in {out}", flush=True)
