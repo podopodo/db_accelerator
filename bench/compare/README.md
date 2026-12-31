@@ -2,14 +2,14 @@
 
 Compares the same work directly on the database and through the accelerator. Only existing software is used: WordPress, BookStack (Laravel), sysbench, go-tpc and k6. The programs written for it are a model of a PHP request (`request.lua`), one of a query with parameters (`prepared.lua`), and a check of transactions (`ledger`).
 
-You need Docker with about 12 GB of memory, Python 3 and half an hour. Nothing is published on your network. All names start with `dba-bench-`, and the passwords are only for these containers.
+You need Docker with about 12 GB of memory, Python 3 and 40 minutes. Nothing is published on your network. All names start with `dba-bench-`, and the passwords are only for these containers.
 
 ```text
 python bench/compare/compare.py all --out docs/benchmarks/my-run.json
 python bench/compare/compare.py clean
 ```
 
-Run one test alone by its name, for example `compare.py requests`. Do not use the computer for other work meanwhile.
+Run one test alone by its name, for example `compare.py requests`. Do not use the computer for other work meanwhile. The website tests install their application anew each time, because pages get longer with what visitors have saved.
 
 | Test | Question |
 |---|---|

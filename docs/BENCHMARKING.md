@@ -51,33 +51,34 @@ Very short local reads can fall below the operating system timer resolution. The
 go test ./internal/gateway -run '^$' -bench BenchmarkIntegration
 ```
 
-Measured on 2026-12-30 with MariaDB 11.7.2 on the same Windows machine, `SELECT 1`:
-
-| | Direct | Through the gateway |
-|---|---|---|
-| One client, per statement | 50 µs | 108 µs |
-| 20 parallel clients, per statement | 7.2 µs | 14.7 µs |
-| Whole short web request: connect, settings, one query, leave | 1.27 ms | 1.20 ms |
-
-Two thirds of the gateway's time are socket calls for the extra hop. The share shrinks as statements take longer.
+The comparison below is the better guide to what an application notices.
 
 ## Comparison in Docker
 
-Measured on 2026-12-31 with Docker Desktop on one Windows machine with 20 threads. The scripts are in [bench/compare](../bench/compare/README.md), and all numbers are in [2026-12-31-docker.json](benchmarks/2026-12-31-docker.json). For the tests at the connection limit, the accelerator was stopped while the direct side was measured, so that its idle connections took no slots.
+Measured on 2026-12-31 with Docker Desktop on one Windows laptop with 20 threads. The scripts are in [bench/compare](../bench/compare/README.md), and all numbers are in [2026-12-31-docker-3dfdc9c.json](benchmarks/2026-12-31-docker-3dfdc9c.json). For the tests at the connection limit, the accelerator was stopped while the direct side was measured, so that its idle connections took no slots.
+
+A laptop is not a quiet place for this. Its disk paused for 10 to 30 ms now and then, and it became slower when it was hot. Both sides had the same conditions, but differences of a few milliseconds between two pages mean nothing.
 
 ### Latency
 
-MySQL 8.4 with sysbench. The database could use 6 processors, the accelerator 4. Median (95% of all) in milliseconds:
+MySQL 8.4 with sysbench, median of 5 turns. The database could use 6 processors, the accelerator 4. Median (95% of all) in milliseconds:
 
 | | Direct | Through the accelerator | Added to the median |
 |---|---|---|---|
-| One read by its key | 0.04 (0.07) | 0.13 (0.18) | 0.09 |
-| Transaction with 18 statements | 2.8 (3.4) | 4.6 (5.5) | 1.8 |
-| Short request: connect, one read, one write in a transaction, leave | 2.1 (2.6) | 2.5 (3.5) | 0.4 |
-| One read, 16 clients without a pause | 0.06 (0.13) | 0.34 (0.81) | 0.27 |
-| Transaction with 18 statements, 16 clients without a pause | 6.3 (10.1) | 11.2 (22.7) | 4.9 |
+| One read by its key | 0.04 (0.08) | 0.07 (0.13) | 0.03 |
+| Prepare, read by key, close | 0.10 (0.20) | 0.11 (0.19) | 0.01 |
+| Transaction with 18 statements | 3.1 (4.0) | 4.3 (5.5) | 1.2 |
+| Short request: connect, one read, one write in a transaction, leave | 2.4 (3.1) | 2.5 (3.5) | 0.1 |
+| One read, 16 clients without a pause | 0.08 (0.17) | 0.26 (0.43) | 0.18 |
+| Prepare, read by key, close, 16 clients without a pause | 0.21 (0.39) | 0.42 (0.72) | 0.21 |
+| Transaction with 18 statements, 16 clients without a pause | 8.0 (11.9) | 11.2 (15.0) | 3.3 |
+| Short request, 16 clients without a pause | 5.9 (7.6) | 6.1 (7.8) | 0.2 |
 
-Every message to the database takes about 0.09 ms longer. A page with 20 statements is about 2 ms slower. The accelerator also needs processor time: with 4 processors it passed on about 30,000 small reads per second, while 16 direct clients read 136,000. Do not put it in front of a few clients that keep the database busy without a pause.
+A statement takes 0.03 to 0.07 ms longer when the accelerator is not busy. It answers some of them itself, such as a repeated `PREPARE` or `SET`, and that makes up for a part.
+
+The accelerator also needs processor time: with 4 processors it passed on about 58,000 small reads per second, while 16 direct clients read 114,000. Do not put it in front of a few clients that keep the database busy without a pause.
+
+An [earlier version](benchmarks/2026-12-31-docker.json) from the same day needed 0.13 (0.18) ms for one read, 4.6 (5.5) for the transaction, and 0.34 (0.81) for one read with 16 clients, at 30,000 reads per second.
 
 ### Traffic without errors
 
@@ -92,22 +93,23 @@ In the next test, every request connects, reads ten rows, writes one in a transa
 | Requests per second | Direct, 100 ms per request | Accelerator, 100 ms | Direct, 300 ms per request | Accelerator, 300 ms |
 |---|---|---|---|---|
 | 200 | | | 0 | 0 |
-| 300 | | | 2 | 0 |
-| 500 | 0 | 0 | 607 (12%) | 0 |
-| 1,000 | 111 (1%) | 0 | 3,907 (40%) | 0 |
-| 1,500 | 1,577 (10%) | 0 | | |
-| 2,000 | 5,682 (28%) | 0 | 12,188 (60%) | 0 |
-| 3,000 | 13,668 (46%) | 0, but 1.5 s per request | 21,323 (71%) | 0, but 0.7 s per request |
+| 300 | | | 23 (1%) | 0 |
+| 500 | 0 | 0 | 265 (5%) | 0 |
+| 1,000 | 16 (0.2%) | 0 | 4,126 (41%) | 0 |
+| 1,500 | 2,311 (15%) | 0 | | |
+| 2,000 | 5,951 (30%) | 0 | 12,914 (65%) | 0 |
+| 3,000 | 14,504 (48%) | 0 | 21,225 (70%) | 0 |
+| 4,000 | 23,028 (57%) | 0, but 1.3 s per request | | |
 
-- Directly, the limit is 151 connections divided by the time a request keeps its connection. Slower requests lower it.
-- Through the accelerator, that time does not matter, because a client that does something else holds no connection. The limit was about 2,650 to 2,900 requests per second, where the accelerator used all of its 4 processors. Above that, requests wait instead of failing.
-- 140 instead of 50 database connections changed that limit little.
+- Directly, the limit is 151 connections divided by the time a request keeps its connection: at best 1,510 requests per second at 100 ms and 503 at 300 ms. Slower requests lower it.
+- Through the accelerator, that time does not matter, because a client that does something else holds no connection. The limit was about 3,300 requests per second. Above that, requests wait instead of failing.
+- 140 instead of 50 database connections did not change that limit.
 
-So the same database served at least 2 times as many requests without an error when each took 100 ms, and about 7 times as many when each took 300 ms.
+So the same database served about 2 times as many requests without an error as 151 connections allow when each took 100 ms, and 6 times as many when each took 300 ms. The 3,000 per second in that test were not yet the limit.
 
 ### TPC-C
 
-go-tpc with 4 warehouses and 32 clients that never pause, two runs each: 21,000 and 22,200 orders per minute directly, 18,000 and 19,000 through the accelerator, which is about 15% fewer. The consistency checks passed after every run.
+go-tpc with 4 warehouses and 32 clients that never pause, two runs each: 21,800 and 18,400 orders per minute directly, 18,100 and 20,900 through the accelerator. That is about 3% fewer on average, and less than the difference between two equal runs. The consistency checks passed after every run.
 
 ### WordPress and BookStack
 
@@ -115,23 +117,27 @@ Each application ran twice on one database: directly and through the accelerator
 
 | Page time, median (95% of all) | Direct | Through the accelerator |
 |---|---|---|
-| WordPress, MySQL 8.4 | 33 (44) ms | 36 (48) ms |
-| BookStack (Laravel), MariaDB 11.8 | 28 (39) ms | 32 (48) ms |
+| WordPress, MySQL 8.4 | 34 (46) ms | 36 (47) ms |
+| BookStack (Laravel), MariaDB 11.8 | 34 (46) ms | 31 (44) ms |
 
 | The database restarts, 10 pages per second for 25 seconds | Direct | Through the accelerator |
 |---|---|---|
-| WordPress | 42 of 251 failed | 0 failed, longest answer 2.5 s |
+| WordPress | 40 of 251 failed | 0 failed, longest answer 4.6 s |
 | BookStack | 11 of 251 failed | 0 failed, longest answer 1.3 s |
+
+The longest answer is about one second longer than the restart of the container, which took 1 to 4 seconds with MySQL.
 
 Visitors who pause about 2 seconds between pages, with a database limited to 30 connections, of which the accelerator used at most 20. Failed requests and the median page time:
 
 | Visitors | WordPress, direct | WordPress, accelerator | BookStack, direct | BookStack, accelerator |
 |---|---|---|---|---|
-| Up to 200 | 0, 33 ms | 0, 38 ms | 0, 27 ms | 0, 38 ms |
-| 400 | 602 of 2,053 | 0, 1.4 s | 836 of 2,144 | 0, 1.3 s |
-| 600 | not tested | not tested | 2,331 of 3,146 | 0, 3.2 s |
+| 50 | 0, 33 ms | 0, 36 ms | 0, 30 ms | 0, 33 ms |
+| 100 | 0, 37 ms | 0, 40 ms | 0, 31 ms | 0, 45 ms |
+| 200 | 0, 49 ms | 0, 99 ms | 0, 43 ms | 0, 49 ms |
+| 400 | 847 of 1,813 | 0, 1.9 s | 833 of 2,148 | 0, 1.0 s |
+| 600 | not tested | not tested | 2,268 of 3,137 | 0, 2.4 s |
 
-The 30 connections were enough for 200 visitors, and up to there the accelerator only adds a few milliseconds. At 400, the 6 processors of the web server were the limit. Pages pile up then. Directly, that uses up the connections and pages fail. Through the accelerator they are slow, but they arrive. It does not make PHP faster.
+The 30 connections were enough for 200 visitors, and up to there the accelerator only adds time. How much depends on how close the computer is to its limit: an hour earlier, 200 visitors of WordPress waited 35 ms directly and 39 ms through the accelerator. At 400, the 6 processors of the web server were the limit. Pages pile up then. Directly, that uses up the connections and pages fail. Through the accelerator they are slow, but they arrive. It does not make PHP faster.
 
 ## Recorded runs of the first version
 

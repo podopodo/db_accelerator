@@ -46,17 +46,17 @@ Yes, as much as with a direct connection. The database runs the transaction, wit
 
 | | Direct | Through the accelerator |
 |---|---|---|
-| Killed connections | 411 | 402 |
+| Killed connections | 413 | 403 |
 | Crashes | database twice | database twice, accelerator once |
-| Confirmed transfers | 43,017 | 60,902 |
+| Confirmed transfers | 44,458 | 56,934 |
 | Confirmed transfers that were missing | 0 | 0 |
 | Transfers applied in part, or twice, or after an error | 0 | 0 |
-| Connection lost during `COMMIT` | 27, of which 21 were saved | 66, of which 55 were saved |
+| Connection lost during `COMMIT` | 37, of which 30 were saved | 68, of which 52 were saved |
 
 What an application has to know:
 
 - **A connection lost during `COMMIT` leaves the outcome open.** This is so with every database client. The accelerator says it in the error and never guesses. For payments and orders, save a unique number with the transaction, and look it up before trying again.
-- **Transactions need connections.** Each open one holds one of `limits.max_upstream_connections`. When long transactions hold all of them, everyone else waits, also for simple reads, and gets error 1040 after `limits.queue_timeout`. In the test above, readers finished about 85 times fewer queries than directly, because 100 writers fought for 50 rows on 50 connections. Keep transactions short, and do not wait for other services inside them.
+- **Transactions need connections.** Each open one holds one of `limits.max_upstream_connections`. When long transactions hold all of them, everyone else waits, also for simple reads, and gets error 1040 after `limits.queue_timeout`. In the test above, readers finished about 120 times fewer queries than directly, because 100 writers fought for 50 rows on 50 connections. Keep transactions short, and do not wait for other services inside them.
 - **A transaction that a crash interrupts fails**, as it does directly. The application starts it again.
 
 The tests in `internal/gateway/session_integration_test.go` compare the accelerator with a direct connection, and `soak_integration_test.go` checks the rules while connections are killed.

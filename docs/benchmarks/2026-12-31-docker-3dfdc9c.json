@@ -1,0 +1,1190 @@
+{
+ "environment": {
+  "cpus": 20,
+  "memory_bytes": 16613486592,
+  "docker": "29.9.2",
+  "kernel": "6.18.58.1-microsoft-standard-WSL2",
+  "images": {
+   "mysql:8.4": "sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea",
+   "mariadb:11": "sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8",
+   "wordpress:php8.2-apache": "sha256:ba9655c8b17ef2ea9e17ba2bd54a7545739e6c5f2b33fb7d79ce4776daaec931",
+   "lscr.io/linuxserver/bookstack:latest": "sha256:24ccccb15a4f5b8de01eee6c0a8a59482977a8286a0699b357a152f8ea2e760e",
+   "severalnines/sysbench": "sha256:64cd003bfa21eaab22f985e7b95f90d21a970229f5f628718657dd1bae669abd",
+   "grafana/k6": "sha256:3d8e5c7f1d53ec59408c2ffbd9943602a0985ffcbd4a2430ec00f3ffca89796e"
+  }
+ },
+ "commits": {
+  "latency": "8504621",
+  "requests": "8504621",
+  "slow_requests": "8504621",
+  "connections": "8504621",
+  "transactions": "8504621",
+  "tpcc": "8504621",
+  "wordpress": "3dfdc9c",
+  "bookstack": "3dfdc9c"
+ },
+ "latency": {
+  "one read, 1 client": {
+   "direct": {
+    "median_ms": 0.041,
+    "p95_ms": 0.082,
+    "p99_ms": 0.116,
+    "per_second": 20983.0
+   },
+   "accel": {
+    "median_ms": 0.066,
+    "p95_ms": 0.129,
+    "p99_ms": 0.185,
+    "per_second": 12978.3
+   }
+  },
+  "one read, 16 clients": {
+   "direct": {
+    "median_ms": 0.079,
+    "p95_ms": 0.172,
+    "p99_ms": 0.252,
+    "per_second": 114166.3
+   },
+   "accel": {
+    "median_ms": 0.261,
+    "p95_ms": 0.432,
+    "p99_ms": 0.576,
+    "per_second": 58291.0
+   }
+  },
+  "prepare, read, close, 1 client": {
+   "direct": {
+    "median_ms": 0.099,
+    "p95_ms": 0.199,
+    "p99_ms": 0.291,
+    "per_second": 8386.7
+   },
+   "accel": {
+    "median_ms": 0.108,
+    "p95_ms": 0.192,
+    "p99_ms": 0.275,
+    "per_second": 8153.3
+   }
+  },
+  "prepare, read, close, 16 clients": {
+   "direct": {
+    "median_ms": 0.21,
+    "p95_ms": 0.388,
+    "p99_ms": 0.566,
+    "per_second": 46663.7
+   },
+   "accel": {
+    "median_ms": 0.424,
+    "p95_ms": 0.715,
+    "p99_ms": 1.007,
+    "per_second": 35079.0
+   }
+  },
+  "transaction with 18 statements, 1 client": {
+   "direct": {
+    "median_ms": 3.075,
+    "p95_ms": 4.028,
+    "p99_ms": 4.91,
+    "per_second": 312.7
+   },
+   "accel": {
+    "median_ms": 4.252,
+    "p95_ms": 5.47,
+    "p99_ms": 7.43,
+    "per_second": 229.7
+   }
+  },
+  "transaction with 18 statements, 16 clients": {
+   "direct": {
+    "median_ms": 7.985,
+    "p95_ms": 11.866,
+    "p99_ms": 14.465,
+    "per_second": 1918.7
+   },
+   "accel": {
+    "median_ms": 11.242,
+    "p95_ms": 14.995,
+    "p99_ms": 17.954,
+    "per_second": 1397.7
+   }
+  },
+  "connect, read, write in a transaction, leave, 1 client": {
+   "direct": {
+    "median_ms": 2.433,
+    "p95_ms": 3.13,
+    "p99_ms": 3.681,
+    "per_second": 396.0
+   },
+   "accel": {
+    "median_ms": 2.522,
+    "p95_ms": 3.488,
+    "p99_ms": 4.028,
+    "per_second": 380.3
+   }
+  },
+  "connect, read, write in a transaction, leave, 16 clients": {
+   "direct": {
+    "median_ms": 5.879,
+    "p95_ms": 7.565,
+    "p99_ms": 9.389,
+    "per_second": 2701.3
+   },
+   "accel": {
+    "median_ms": 6.095,
+    "p95_ms": 7.842,
+    "p99_ms": 9.057,
+    "per_second": 2587.7
+   }
+  }
+ },
+ "connections": [
+  {
+   "clients": 100,
+   "direct": {
+    "events": 2089,
+    "per_second": 208.9,
+    "median_ms": 3.681,
+    "p95_ms": 4.999,
+    "p99_ms": 7.039,
+    "failed": 0,
+    "good_per_second": 208.9
+   },
+   "accel": {
+    "events": 1934,
+    "per_second": 193.4,
+    "median_ms": 4.999,
+    "p95_ms": 20.736,
+    "p99_ms": 54.828,
+    "failed": 0,
+    "good_per_second": 193.4
+   },
+   "database_connections": 50
+  },
+  {
+   "clients": 150,
+   "direct": {
+    "events": 1981,
+    "per_second": 198.1,
+    "median_ms": 3.615,
+    "p95_ms": 5.47,
+    "p99_ms": 15.828,
+    "failed": 0,
+    "good_per_second": 198.1
+   },
+   "accel": {
+    "events": 2007,
+    "per_second": 200.7,
+    "median_ms": 5.47,
+    "p95_ms": 42.611,
+    "p99_ms": 121.085,
+    "failed": 0,
+    "good_per_second": 200.7
+   },
+   "database_connections": 50
+  },
+  {
+   "clients": 200,
+   "direct": {
+    "refused": "error 1040: Too many connections"
+   },
+   "accel": {
+    "events": 1995,
+    "per_second": 199.5,
+    "median_ms": 5.183,
+    "p95_ms": 51.018,
+    "p99_ms": 320.167,
+    "failed": 0,
+    "good_per_second": 199.5
+   },
+   "database_connections": 50
+  },
+  {
+   "clients": 1000,
+   "direct": {
+    "refused": "error 1040: Too many connections"
+   },
+   "accel": {
+    "events": 1965,
+    "per_second": 196.5,
+    "median_ms": 4.999,
+    "p95_ms": 23.521,
+    "p99_ms": 215.443,
+    "failed": 0,
+    "good_per_second": 196.5
+   },
+   "database_connections": 50
+  },
+  {
+   "clients": 5000,
+   "direct": {
+    "refused": "error 1040: Too many connections"
+   },
+   "accel": {
+    "events": 1948,
+    "per_second": 194.8,
+    "median_ms": 4.91,
+    "p95_ms": 6.55,
+    "p99_ms": 8.13,
+    "failed": 0,
+    "good_per_second": 194.8
+   },
+   "database_connections": 50
+  }
+ ],
+ "requests": [
+  {
+   "requests_per_second": 500,
+   "pool": 50,
+   "direct": {
+    "events": 5132,
+    "per_second": 513.2,
+    "median_ms": 104.84,
+    "p95_ms": 106.745,
+    "p99_ms": 108.685,
+    "failed": 0,
+    "good_per_second": 513.2
+   },
+   "accel": {
+    "events": 4891,
+    "per_second": 489.1,
+    "median_ms": 106.745,
+    "p95_ms": 108.685,
+    "p99_ms": 110.659,
+    "failed": 0,
+    "good_per_second": 489.1
+   }
+  },
+  {
+   "requests_per_second": 1000,
+   "pool": 50,
+   "direct": {
+    "events": 9938,
+    "per_second": 993.8,
+    "median_ms": 106.745,
+    "p95_ms": 121.085,
+    "p99_ms": 127.805,
+    "failed": 16,
+    "good_per_second": 992.2,
+    "first_error": "error 1040: Too many connections"
+   },
+   "accel": {
+    "events": 9907,
+    "per_second": 990.7,
+    "median_ms": 108.685,
+    "p95_ms": 350.33,
+    "p99_ms": 530.078,
+    "failed": 0,
+    "good_per_second": 990.7
+   }
+  },
+  {
+   "requests_per_second": 1100,
+   "pool": 50,
+   "direct": {
+    "events": 10870,
+    "per_second": 1087.0,
+    "median_ms": 104.84,
+    "p95_ms": 114.717,
+    "p99_ms": 369.775,
+    "failed": 333,
+    "good_per_second": 1053.7,
+    "first_error": "error 1040: Too many connections"
+   },
+   "accel": {
+    "events": 11001,
+    "per_second": 1100.1,
+    "median_ms": 106.745,
+    "p95_ms": 108.685,
+    "p99_ms": 130.128,
+    "failed": 0,
+    "good_per_second": 1100.1
+   }
+  },
+  {
+   "requests_per_second": 1200,
+   "pool": 50,
+   "direct": {
+    "events": 11984,
+    "per_second": 1198.4,
+    "median_ms": 106.745,
+    "p95_ms": 106.745,
+    "p99_ms": 110.659,
+    "failed": 72,
+    "good_per_second": 1191.2,
+    "first_error": "error 1040: Too many connections"
+   },
+   "accel": {
+    "events": 11882,
+    "per_second": 1188.2,
+    "median_ms": 106.745,
+    "p95_ms": 110.659,
+    "p99_ms": 116.802,
+    "failed": 0,
+    "good_per_second": 1188.2
+   }
+  },
+  {
+   "requests_per_second": 1300,
+   "pool": 50,
+   "direct": {
+    "events": 13123,
+    "per_second": 1312.3,
+    "median_ms": 106.745,
+    "p95_ms": 108.685,
+    "p99_ms": 121.085,
+    "failed": 318,
+    "good_per_second": 1280.5,
+    "first_error": "error 1040: Too many connections"
+   },
+   "accel": {
+    "events": 13054,
+    "per_second": 1305.4,
+    "median_ms": 108.685,
+    "p95_ms": 158.632,
+    "p99_ms": 196.894,
+    "failed": 0,
+    "good_per_second": 1305.4
+   }
+  },
+  {
+   "requests_per_second": 1500,
+   "pool": 50,
+   "direct": {
+    "events": 15229,
+    "per_second": 1522.9,
+    "median_ms": 106.745,
+    "p95_ms": 110.659,
+    "p99_ms": 253.346,
+    "failed": 2311,
+    "good_per_second": 1291.8,
+    "first_error": "error 1040: Too many connections"
+   },
+   "accel": {
+    "events": 14905,
+    "per_second": 1490.5,
+    "median_ms": 108.685,
+    "p95_ms": 634.661,
+    "p99_ms": 802.053,
+    "failed": 0,
+    "good_per_second": 1490.5
+   }
+  },
+  {
+   "requests_per_second": 2000,
+   "pool": 50,
+   "direct": {
+    "events": 20002,
+    "per_second": 2000.2,
+    "median_ms": 106.745,
+    "p95_ms": 112.67,
+    "p99_ms": 215.443,
+    "failed": 5951,
+    "good_per_second": 1405.1,
+    "first_error": "error 1040: Too many connections"
+   },
+   "accel": {
+    "events": 20058,
+    "per_second": 2005.8,
+    "median_ms": 110.659,
+    "p95_ms": 125.525,
+    "p99_ms": 155.801,
+    "failed": 0,
+    "good_per_second": 2005.8
+   }
+  },
+  {
+   "requests_per_second": 3000,
+   "pool": 50,
+   "direct": {
+    "events": 30087,
+    "per_second": 3008.7,
+    "median_ms": 1.044,
+    "p95_ms": 108.685,
+    "p99_ms": 123.285,
+    "failed": 14504,
+    "good_per_second": 1558.3,
+    "first_error": "error 1040: Too many connections"
+   },
+   "accel": {
+    "events": 29807,
+    "per_second": 2980.7,
+    "median_ms": 114.717,
+    "p95_ms": 139.846,
+    "p99_ms": 186.54,
+    "failed": 0,
+    "good_per_second": 2980.7
+   }
+  },
+  {
+   "requests_per_second": 4000,
+   "pool": 50,
+   "direct": {
+    "events": 40200,
+    "per_second": 4020.0,
+    "median_ms": 0.954,
+    "p95_ms": 108.685,
+    "p99_ms": 110.659,
+    "failed": 23028,
+    "good_per_second": 1717.2,
+    "first_error": "error 1040: Too many connections"
+   },
+   "accel": {
+    "events": 33261,
+    "per_second": 3326.1,
+    "median_ms": 1304.208,
+    "p95_ms": 2449.355,
+    "p99_ms": 2449.355,
+    "failed": 0,
+    "good_per_second": 3326.1
+   }
+  },
+  {
+   "requests_per_second": 5000,
+   "pool": 50,
+   "direct": {
+    "events": 49445,
+    "per_second": 4944.5,
+    "median_ms": 0.904,
+    "p95_ms": 110.659,
+    "p99_ms": 127.805,
+    "failed": 30180,
+    "good_per_second": 1926.5,
+    "first_error": "error 1040: Too many connections"
+   },
+   "accel": {
+    "events": 33182,
+    "per_second": 3318.2,
+    "median_ms": 2120.756,
+    "p95_ms": 4055.231,
+    "p99_ms": 4055.231,
+    "failed": 0,
+    "good_per_second": 3318.2
+   }
+  },
+  {
+   "requests_per_second": 500,
+   "pool": 140,
+   "accel": {
+    "events": 4979,
+    "per_second": 497.9,
+    "median_ms": 106.745,
+    "p95_ms": 106.745,
+    "p99_ms": 110.659,
+    "failed": 0,
+    "good_per_second": 497.9
+   }
+  },
+  {
+   "requests_per_second": 1000,
+   "pool": 140,
+   "accel": {
+    "events": 9927,
+    "per_second": 992.7,
+    "median_ms": 106.745,
+    "p95_ms": 121.085,
+    "p99_ms": 183.211,
+    "failed": 0,
+    "good_per_second": 992.7
+   }
+  },
+  {
+   "requests_per_second": 1100,
+   "pool": 140,
+   "accel": {
+    "events": 10959,
+    "per_second": 1095.9,
+    "median_ms": 108.685,
+    "p95_ms": 123.285,
+    "p99_ms": 248.825,
+    "failed": 0,
+    "good_per_second": 1095.9
+   }
+  },
+  {
+   "requests_per_second": 1200,
+   "pool": 140,
+   "accel": {
+    "events": 11926,
+    "per_second": 1192.6,
+    "median_ms": 108.685,
+    "p95_ms": 419.448,
+    "p99_ms": 682.059,
+    "failed": 0,
+    "good_per_second": 1192.6
+   }
+  },
+  {
+   "requests_per_second": 1300,
+   "pool": 140,
+   "accel": {
+    "events": 12934,
+    "per_second": 1293.4,
+    "median_ms": 108.685,
+    "p95_ms": 123.285,
+    "p99_ms": 167.437,
+    "failed": 0,
+    "good_per_second": 1293.4
+   }
+  },
+  {
+   "requests_per_second": 1500,
+   "pool": 140,
+   "accel": {
+    "events": 14907,
+    "per_second": 1490.7,
+    "median_ms": 110.659,
+    "p95_ms": 125.525,
+    "p99_ms": 164.449,
+    "failed": 0,
+    "good_per_second": 1490.7
+   }
+  },
+  {
+   "requests_per_second": 2000,
+   "pool": 140,
+   "accel": {
+    "events": 19860,
+    "per_second": 1986.0,
+    "median_ms": 112.67,
+    "p95_ms": 623.335,
+    "p99_ms": 787.741,
+    "failed": 0,
+    "good_per_second": 1986.0
+   }
+  },
+  {
+   "requests_per_second": 3000,
+   "pool": 140,
+   "accel": {
+    "events": 29905,
+    "per_second": 2990.5,
+    "median_ms": 173.577,
+    "p95_ms": 719.917,
+    "p99_ms": 960.295,
+    "failed": 0,
+    "good_per_second": 2990.5
+   }
+  },
+  {
+   "requests_per_second": 4000,
+   "pool": 140,
+   "accel": {
+    "events": 32998,
+    "per_second": 3299.8,
+    "median_ms": 1213.575,
+    "p95_ms": 2493.859,
+    "p99_ms": 2585.308,
+    "failed": 0,
+    "good_per_second": 3299.8
+   }
+  },
+  {
+   "requests_per_second": 5000,
+   "pool": 140,
+   "accel": {
+    "events": 33095,
+    "per_second": 3309.5,
+    "median_ms": 2082.91,
+    "p95_ms": 4055.231,
+    "p99_ms": 4128.913,
+    "failed": 0,
+    "good_per_second": 3309.5
+   }
+  }
+ ],
+ "slow_requests": [
+  {
+   "requests_per_second": 200,
+   "pool": 50,
+   "direct": {
+    "events": 1955,
+    "per_second": 195.5,
+    "median_ms": 303.33,
+    "p95_ms": 303.33,
+    "p99_ms": 308.842,
+    "failed": 0,
+    "good_per_second": 195.5
+   },
+   "accel": {
+    "events": 1991,
+    "per_second": 199.1,
+    "median_ms": 303.33,
+    "p95_ms": 308.842,
+    "p99_ms": 325.984,
+    "failed": 0,
+    "good_per_second": 199.1
+   }
+  },
+  {
+   "requests_per_second": 300,
+   "pool": 50,
+   "direct": {
+    "events": 2933,
+    "per_second": 293.3,
+    "median_ms": 303.33,
+    "p95_ms": 320.167,
+    "p99_ms": 549.516,
+    "failed": 23,
+    "good_per_second": 291.0,
+    "first_error": "error 1040: Too many connections"
+   },
+   "accel": {
+    "events": 2984,
+    "per_second": 298.4,
+    "median_ms": 303.33,
+    "p95_ms": 308.842,
+    "p99_ms": 308.842,
+    "failed": 0,
+    "good_per_second": 298.4
+   }
+  },
+  {
+   "requests_per_second": 350,
+   "pool": 50,
+   "direct": {
+    "events": 3347,
+    "per_second": 334.7,
+    "median_ms": 303.33,
+    "p95_ms": 308.842,
+    "p99_ms": 308.842,
+    "failed": 0,
+    "good_per_second": 334.7
+   },
+   "accel": {
+    "events": 3591,
+    "per_second": 359.1,
+    "median_ms": 303.33,
+    "p95_ms": 308.842,
+    "p99_ms": 320.167,
+    "failed": 0,
+    "good_per_second": 359.1
+   }
+  },
+  {
+   "requests_per_second": 400,
+   "pool": 50,
+   "direct": {
+    "events": 3965,
+    "per_second": 396.5,
+    "median_ms": 303.33,
+    "p95_ms": 303.33,
+    "p99_ms": 308.842,
+    "failed": 0,
+    "good_per_second": 396.5
+   },
+   "accel": {
+    "events": 3955,
+    "per_second": 395.5,
+    "median_ms": 303.33,
+    "p95_ms": 308.842,
+    "p99_ms": 308.842,
+    "failed": 0,
+    "good_per_second": 395.5
+   }
+  },
+  {
+   "requests_per_second": 500,
+   "pool": 50,
+   "direct": {
+    "events": 4924,
+    "per_second": 492.4,
+    "median_ms": 303.33,
+    "p95_ms": 303.33,
+    "p99_ms": 308.842,
+    "failed": 265,
+    "good_per_second": 465.9,
+    "first_error": "error 1040: Too many connections"
+   },
+   "accel": {
+    "events": 4973,
+    "per_second": 497.3,
+    "median_ms": 303.33,
+    "p95_ms": 308.842,
+    "p99_ms": 308.842,
+    "failed": 0,
+    "good_per_second": 497.3
+   }
+  },
+  {
+   "requests_per_second": 1000,
+   "pool": 50,
+   "direct": {
+    "events": 10013,
+    "per_second": 1001.3,
+    "median_ms": 0.888,
+    "p95_ms": 308.842,
+    "p99_ms": 308.842,
+    "failed": 4126,
+    "good_per_second": 588.7,
+    "first_error": "error 1040: Too many connections"
+   },
+   "accel": {
+    "events": 9930,
+    "per_second": 993.0,
+    "median_ms": 308.842,
+    "p95_ms": 308.842,
+    "p99_ms": 314.453,
+    "failed": 0,
+    "good_per_second": 993.0
+   }
+  },
+  {
+   "requests_per_second": 2000,
+   "pool": 50,
+   "direct": {
+    "events": 19943,
+    "per_second": 1994.3,
+    "median_ms": 0.576,
+    "p95_ms": 308.842,
+    "p99_ms": 314.453,
+    "failed": 12914,
+    "good_per_second": 702.9,
+    "first_error": "error 1040: Too many connections"
+   },
+   "accel": {
+    "events": 20069,
+    "per_second": 2006.9,
+    "median_ms": 308.842,
+    "p95_ms": 337.938,
+    "p99_ms": 363.176,
+    "failed": 0,
+    "good_per_second": 2006.9
+   }
+  },
+  {
+   "requests_per_second": 3000,
+   "pool": 50,
+   "direct": {
+    "events": 30113,
+    "per_second": 3011.3,
+    "median_ms": 0.556,
+    "p95_ms": 308.842,
+    "p99_ms": 325.984,
+    "failed": 21225,
+    "good_per_second": 888.8,
+    "first_error": "error 1040: Too many connections"
+   },
+   "accel": {
+    "events": 29706,
+    "per_second": 2970.6,
+    "median_ms": 314.453,
+    "p95_ms": 350.33,
+    "p99_ms": 376.494,
+    "failed": 0,
+    "good_per_second": 2970.6
+   }
+  }
+ ],
+ "transactions": {
+  "direct": {
+   "crashed": [
+    "db",
+    "db"
+   ],
+   "confirmed": 44458,
+   "rolled_back": 4989,
+   "deadlocks": 698,
+   "failed": 633,
+   "unknown": 37,
+   "unknown_kept": 30,
+   "reads": 1502918,
+   "connections_killed": 413,
+   "wrong": []
+  },
+  "accel": {
+   "crashed": [
+    "db",
+    "accelerator",
+    "db"
+   ],
+   "confirmed": 56934,
+   "rolled_back": 6366,
+   "deadlocks": 540,
+   "failed": 530,
+   "unknown": 68,
+   "unknown_kept": 52,
+   "reads": 12904,
+   "connections_killed": 403,
+   "wrong": []
+  }
+ },
+ "tpcc": {
+  "warehouses": 4,
+  "clients": 32,
+  "direct": [
+   {
+    "orders_per_minute": 21781.3,
+    "errors": 0,
+    "consistent": true,
+    "checks": 44
+   },
+   {
+    "orders_per_minute": 18433.7,
+    "errors": 0,
+    "consistent": true,
+    "checks": 44
+   }
+  ],
+  "accel": [
+   {
+    "orders_per_minute": 18089.4,
+    "errors": 0,
+    "consistent": true,
+    "checks": 44
+   },
+   {
+    "orders_per_minute": 20929.3,
+    "errors": 0,
+    "consistent": true,
+    "checks": 44
+   }
+  ],
+  "check_finds_a_wrong_row": true
+ },
+ "wordpress": {
+  "light load, 5 pages per second": {
+   "direct": {
+    "good_pages": 151,
+    "failed": 0,
+    "saved": 15,
+    "pages_per_second": 5,
+    "median_ms": 34,
+    "p95_ms": 46,
+    "p99_ms": 48,
+    "longest_ms": 49
+   },
+   "accel": {
+    "good_pages": 151,
+    "failed": 0,
+    "saved": 16,
+    "pages_per_second": 5,
+    "median_ms": 36,
+    "p95_ms": 47,
+    "p99_ms": 48,
+    "longest_ms": 50
+   }
+  },
+  "database restart, 10 pages per second": {
+   "direct": {
+    "good_pages": 211,
+    "failed": 40,
+    "saved": 26,
+    "pages_per_second": 8.4,
+    "median_ms": 34,
+    "p95_ms": 47,
+    "p99_ms": 95,
+    "longest_ms": 4042
+   },
+   "accel": {
+    "good_pages": 251,
+    "failed": 0,
+    "saved": 25,
+    "pages_per_second": 10,
+    "median_ms": 39,
+    "p95_ms": 3273,
+    "p99_ms": 4119,
+    "longest_ms": 4561
+   }
+  },
+  "visitors, database limited to 30 connections": [
+   {
+    "visitors": 25,
+    "direct": {
+     "good_pages": 151,
+     "failed": 0,
+     "saved": 13,
+     "pages_per_second": 12.6,
+     "median_ms": 36,
+     "p95_ms": 49,
+     "p99_ms": 59,
+     "longest_ms": 66,
+     "saved_in_database": 13
+    },
+    "accel": {
+     "good_pages": 146,
+     "failed": 0,
+     "saved": 16,
+     "pages_per_second": 12.2,
+     "median_ms": 38,
+     "p95_ms": 54,
+     "p99_ms": 58,
+     "longest_ms": 63,
+     "saved_in_database": 16
+    }
+   },
+   {
+    "visitors": 50,
+    "direct": {
+     "good_pages": 298,
+     "failed": 0,
+     "saved": 29,
+     "pages_per_second": 24.8,
+     "median_ms": 33,
+     "p95_ms": 46,
+     "p99_ms": 50,
+     "longest_ms": 53,
+     "saved_in_database": 29
+    },
+    "accel": {
+     "good_pages": 305,
+     "failed": 0,
+     "saved": 36,
+     "pages_per_second": 25.4,
+     "median_ms": 36,
+     "p95_ms": 48,
+     "p99_ms": 51,
+     "longest_ms": 54,
+     "saved_in_database": 36
+    }
+   },
+   {
+    "visitors": 100,
+    "direct": {
+     "good_pages": 600,
+     "failed": 0,
+     "saved": 69,
+     "pages_per_second": 49.6,
+     "median_ms": 37,
+     "p95_ms": 60,
+     "p99_ms": 72,
+     "longest_ms": 80,
+     "saved_in_database": 69
+    },
+    "accel": {
+     "good_pages": 597,
+     "failed": 0,
+     "saved": 65,
+     "pages_per_second": 49.8,
+     "median_ms": 40,
+     "p95_ms": 59,
+     "p99_ms": 68,
+     "longest_ms": 83,
+     "saved_in_database": 65
+    }
+   },
+   {
+    "visitors": 200,
+    "direct": {
+     "good_pages": 1182,
+     "failed": 0,
+     "saved": 99,
+     "pages_per_second": 98.2,
+     "median_ms": 49,
+     "p95_ms": 151,
+     "p99_ms": 207,
+     "longest_ms": 267,
+     "saved_in_database": 99
+    },
+    "accel": {
+     "good_pages": 1130,
+     "failed": 0,
+     "saved": 126,
+     "pages_per_second": 92,
+     "median_ms": 99,
+     "p95_ms": 400,
+     "p99_ms": 496,
+     "longest_ms": 568,
+     "saved_in_database": 126
+    }
+   },
+   {
+    "visitors": 400,
+    "direct": {
+     "good_pages": 966,
+     "failed": 847,
+     "saved": 95,
+     "pages_per_second": 77.8,
+     "median_ms": 509,
+     "p95_ms": 2978,
+     "p99_ms": 3388,
+     "longest_ms": 3766,
+     "saved_in_database": 95
+    },
+    "accel": {
+     "good_pages": 1376,
+     "failed": 0,
+     "saved": 137,
+     "pages_per_second": 94.5,
+     "median_ms": 1854,
+     "p95_ms": 3567,
+     "p99_ms": 4422,
+     "longest_ms": 5882,
+     "saved_in_database": 137
+    }
+   }
+  ]
+ },
+ "bookstack": {
+  "light load, 5 pages per second": {
+   "direct": {
+    "good_pages": 150,
+    "failed": 0,
+    "saved": 14,
+    "pages_per_second": 5,
+    "median_ms": 34,
+    "p95_ms": 46,
+    "p99_ms": 52,
+    "longest_ms": 56
+   },
+   "accel": {
+    "good_pages": 151,
+    "failed": 0,
+    "saved": 19,
+    "pages_per_second": 5,
+    "median_ms": 31,
+    "p95_ms": 44,
+    "p99_ms": 52,
+    "longest_ms": 59
+   }
+  },
+  "database restart, 10 pages per second": {
+   "direct": {
+    "good_pages": 240,
+    "failed": 11,
+    "saved": 23,
+    "pages_per_second": 9.6,
+    "median_ms": 32,
+    "p95_ms": 53,
+    "p99_ms": 63,
+    "longest_ms": 2525
+   },
+   "accel": {
+    "good_pages": 250,
+    "failed": 0,
+    "saved": 28,
+    "pages_per_second": 10,
+    "median_ms": 35,
+    "p95_ms": 93,
+    "p99_ms": 1040,
+    "longest_ms": 1285
+   }
+  },
+  "visitors, database limited to 30 connections": [
+   {
+    "visitors": 50,
+    "direct": {
+     "good_pages": 294,
+     "failed": 0,
+     "saved": 32,
+     "pages_per_second": 24.5,
+     "median_ms": 30,
+     "p95_ms": 39,
+     "p99_ms": 44,
+     "longest_ms": 50,
+     "saved_in_database": 32
+    },
+    "accel": {
+     "good_pages": 296,
+     "failed": 0,
+     "saved": 25,
+     "pages_per_second": 24.7,
+     "median_ms": 33,
+     "p95_ms": 44,
+     "p99_ms": 57,
+     "longest_ms": 62,
+     "saved_in_database": 25
+    }
+   },
+   {
+    "visitors": 100,
+    "direct": {
+     "good_pages": 591,
+     "failed": 0,
+     "saved": 50,
+     "pages_per_second": 49,
+     "median_ms": 31,
+     "p95_ms": 43,
+     "p99_ms": 49,
+     "longest_ms": 56,
+     "saved_in_database": 50
+    },
+    "accel": {
+     "good_pages": 595,
+     "failed": 0,
+     "saved": 68,
+     "pages_per_second": 49.5,
+     "median_ms": 45,
+     "p95_ms": 70,
+     "p99_ms": 82,
+     "longest_ms": 93,
+     "saved_in_database": 68
+    }
+   },
+   {
+    "visitors": 200,
+    "direct": {
+     "good_pages": 1179,
+     "failed": 0,
+     "saved": 128,
+     "pages_per_second": 97.4,
+     "median_ms": 43,
+     "p95_ms": 95,
+     "p99_ms": 127,
+     "longest_ms": 175,
+     "saved_in_database": 128
+    },
+    "accel": {
+     "good_pages": 1161,
+     "failed": 0,
+     "saved": 113,
+     "pages_per_second": 96.5,
+     "median_ms": 49,
+     "p95_ms": 121,
+     "p99_ms": 227,
+     "longest_ms": 317,
+     "saved_in_database": 113
+    }
+   },
+   {
+    "visitors": 400,
+    "direct": {
+     "good_pages": 1315,
+     "failed": 833,
+     "saved": 123,
+     "pages_per_second": 106.1,
+     "median_ms": 318,
+     "p95_ms": 577,
+     "p99_ms": 730,
+     "longest_ms": 896,
+     "saved_in_database": 123
+    },
+    "accel": {
+     "good_pages": 1693,
+     "failed": 0,
+     "saved": 160,
+     "pages_per_second": 131.2,
+     "median_ms": 969,
+     "p95_ms": 1366,
+     "p99_ms": 1530,
+     "longest_ms": 1788,
+     "saved_in_database": 160
+    }
+   },
+   {
+    "visitors": 600,
+    "direct": {
+     "good_pages": 869,
+     "failed": 2268,
+     "saved": 105,
+     "pages_per_second": 69.1,
+     "median_ms": 510,
+     "p95_ms": 896,
+     "p99_ms": 1065,
+     "longest_ms": 1334,
+     "saved_in_database": 105
+    },
+    "accel": {
+     "good_pages": 1884,
+     "failed": 0,
+     "saved": 169,
+     "pages_per_second": 129.3,
+     "median_ms": 2445,
+     "p95_ms": 2863,
+     "p99_ms": 2993,
+     "longest_ms": 3283,
+     "saved_in_database": 169
+    }
+   }
+  ]
+ }
+}

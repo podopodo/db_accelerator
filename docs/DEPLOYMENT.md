@@ -14,7 +14,7 @@ Run it on the application's machine or next to it. Every statement passes throug
 | `limits.statement_timeout` | Off by default. Cancels statements that run longer. |
 | `limits.client_idle_timeout` | Closes clients that have been idle for longer, like the server's `wait_timeout`. |
 
-Give the accelerator processors: with 4 it passed on about 30,000 small statements per second. It needs little memory, 66 MiB with 3,000 clients.
+Give the accelerator processors: with 4 it passed on about 58,000 small statements per second. It needs little memory, 66 MiB with 3,000 clients.
 
 More connections do not make a database faster. When the console shows waiting statements, first look for slow statements and long transactions.
 

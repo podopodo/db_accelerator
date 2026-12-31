@@ -24,9 +24,9 @@ It is not a database, replica, cache or write queue. A write succeeds only after
 
 ### What it costs
 
-Each statement takes one more network hop, about 0.1 ms. A WordPress page took 36 instead of 33 ms, and a page of BookStack, a Laravel application, 32 instead of 28 ms.
+Each statement takes one more network hop, 0.03 to 0.07 ms. A WordPress page took 36 instead of 34 ms. For BookStack, a Laravel application, there was no difference that could be measured. Under full load it costs more.
 
-You gain when connections are the bottleneck. A MySQL server with its usual 151 connections began to refuse requests at 300 to 1,000 per second, depending on how long each one took. Through the accelerator, it served 2,000 per second without an error. If your server never runs out of connections, the accelerator does not make it faster. See [benchmarks](docs/BENCHMARKING.md), which you can [repeat](bench/compare/README.md).
+You gain when connections are the bottleneck. A MySQL server with its usual 151 connections began to refuse requests at 300 to 1,000 per second, depending on how long each one took. Through the accelerator, it served 3,000 per second without an error. If your server never runs out of connections, the accelerator does not make it faster. See [benchmarks](docs/BENCHMARKING.md), which you can [repeat](bench/compare/README.md).
 
 ## Two modes
 
