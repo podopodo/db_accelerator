@@ -13,7 +13,7 @@ func setGate(t *testing.T, count int32, hasSpare, hasAmple bool) {
 	ample.Store(hasAmple)
 	pausedTo.Store(0)
 	latestClient.Store(0)
-	latestSince.Store(0)
+	tookTurns.Store(0)
 	t.Cleanup(func() {
 		processors.Store(0)
 		spare.Store(false)
@@ -81,18 +81,23 @@ func TestActiveClientsAreTold(t *testing.T) {
 		}
 	}
 	const first, second = 1 << 40, 1<<40 + 1
-	arrived(first, now)
-	expect("just arrived", first, false, true)
-	arrived(first, after(2*alone))
+	arrived(first, true, now)
+	expect("just arrived", first, true, false)
+	arrived(second, true, after(time.Microsecond))
+	expect("the next one", second, true, false)
+	expect("the one before", first, false, false)
+	arrived(first, false, after(time.Microsecond))
+	expect("the one before is still there", first, false, true)
+	arrived(first, false, after(2*alone))
 	expect("nobody else for a moment", first, true, true)
-	arrived(first, after(2*company))
+	arrived(first, false, after(2*company))
 	expect("nobody else for long", first, true, false)
-	arrived(second, after(time.Microsecond))
-	expect("another one arrives", first, false, true)
+	arrived(second, false, after(time.Microsecond))
+	expect("another one comes back", first, false, true)
 	expect("the other one itself", second, false, true)
-	arrived(first, after(company/2))
-	arrived(second, after(company/2))
-	arrived(first, after(company/2))
+	arrived(first, false, after(company/2))
+	arrived(second, false, after(company/2))
+	arrived(first, false, after(company/2))
 	expect("both now and then", first, false, true)
 }
 

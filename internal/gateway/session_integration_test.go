@@ -947,7 +947,9 @@ func TestIntegrationSharesConnectionsWhenTheDatabaseIsFull(t *testing.T) {
 	if err := l.admin.QueryRow("SELECT COUNT(*) FROM " + l.schema + ".t").Scan(&rows); err != nil || rows != committed.Load() || rows < clients {
 		t.Errorf("rows=%d, want %d, err=%v", rows, committed.Load(), err)
 	}
-	if stats := service.database.Stats(); stats.InUse != 0 || stats.Open > 2 {
+	// A connection stays with its client for up to insertIDGrace after an insert.
+	eventually(t, "connections are free", func() bool { return service.database.Stats().InUse == 0 })
+	if stats := service.database.Stats(); stats.Open > 2 {
 		t.Errorf("connections afterwards: %+v", stats)
 	}
 }

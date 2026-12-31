@@ -62,23 +62,28 @@ var (
 	pausedTo   atomic.Int64 // Unix nanoseconds
 
 	latestClient atomic.Uint64 // the client that sent something last
-	latestSince  atomic.Int64  // since when it is the same one, in Unix nanoseconds
+	tookTurns    atomic.Int64  // when two clients last took turns, in Unix nanoseconds
 	clients      atomic.Uint64 // the last number given to a client connection
 )
 
-// arrived notes that a client sent something.
+// arrived notes that a client sent something. A client that does so for the
+// first time does not take turns with the one before it. It may be the next of
+// many web pages, each of which connects after the one before has finished.
 // tags: network_polling
-func arrived(client uint64, now time.Time) {
-	if latestClient.Load() != client {
-		latestSince.Store(now.UnixNano())
-		latestClient.Store(client)
+func arrived(client uint64, first bool, now time.Time) {
+	if latestClient.Load() == client {
+		return
 	}
+	if !first {
+		tookTurns.Store(now.UnixNano())
+	}
+	latestClient.Store(client)
 }
 
 // onlyActive reports whether no other client sent anything lately.
 // tags: network_polling
 func onlyActive(client uint64, now time.Time) bool {
-	return latestClient.Load() == client && now.UnixNano()-latestSince.Load() > int64(alone)
+	return latestClient.Load() == client && now.UnixNano()-tookTurns.Load() > int64(alone)
 }
 
 // Session counts a goroutine that serves a client as working until the returned
@@ -129,7 +134,7 @@ func newForecast() forecast {
 
 // inCompany reports whether more than one client was active lately.
 // tags: network_polling
-func inCompany(now time.Time) bool { return now.UnixNano()-latestSince.Load() < int64(company) }
+func inCompany(now time.Time) bool { return now.UnixNano()-tookTurns.Load() < int64(company) }
 
 // budget is the time worth spending on the next poll, or 0 for none. only says
 // that the connection is that of the only active client.

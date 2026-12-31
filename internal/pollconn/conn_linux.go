@@ -14,6 +14,7 @@ type conn struct {
 	*net.TCPConn
 	raw      syscall.RawConn
 	client   uint64 // number of the client, 0 for a connection to the database
+	known    bool   // the client has sent something before
 	receive  func(descriptor uintptr) bool
 	forecast forecast
 	awakeAt  time.Time // when this connection last slept or woke another thread
@@ -60,9 +61,7 @@ func (c *conn) Read(data []byte) (int, error) {
 		return c.TCPConn.Read(data)
 	}
 	if count, done, err := c.attempt(data); done {
-		if c.client != 0 {
-			arrived(c.client, time.Now())
-		}
+		c.arrived(count, time.Now())
 		return count, err
 	}
 	working.Add(-1)
@@ -82,10 +81,16 @@ func (c *conn) Read(data []byte) (int, error) {
 		c.awakeAt = now
 	}
 	c.forecast.learn(waited)
-	if c.client != 0 {
-		arrived(c.client, now)
-	}
+	c.arrived(count, now)
 	return count, err
+}
+
+// tags: network_polling
+func (c *conn) arrived(count int, now time.Time) {
+	if c.client != 0 && count > 0 {
+		arrived(c.client, !c.known, now)
+		c.known = true
+	}
 }
 
 // poll looks for data until the budget is spent or the processor is needed,
