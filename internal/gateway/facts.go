@@ -68,6 +68,9 @@ func (s *Service) serverFacts(ctx context.Context) (*serverFacts, error) {
 		s.facts.failure, s.facts.failedAt = &unavailableError{cause: err}, time.Now()
 		return nil, s.facts.failure
 	}
+	if s.facts.value != nil && s.facts.value.version != facts.version {
+		s.databaseChanged(s.facts.value.version, facts.version)
+	}
 	s.facts.value, s.facts.readAt, s.facts.failure = facts, time.Now(), nil
 	return facts, nil
 }
@@ -91,12 +94,19 @@ func (s *Service) forgetFactsIfChanged(version string) {
 	s.facts.mu.Lock()
 	defer s.facts.mu.Unlock()
 	if s.facts.value != nil && s.facts.value.version != version {
-		s.logger.Info("database version changed", "from", s.facts.value.version, "to", version)
-		s.telemetry.Event("info", "database_version", "The database version changed from "+s.facts.value.version+" to "+version)
+		s.databaseChanged(s.facts.value.version, version)
 		s.facts.value = nil
-		s.settings.clear()
-		s.prepared.forgetAll()
 	}
+}
+
+// databaseChanged forgets everything another version has said.
+// tags: server_facts, failure_recovery
+func (s *Service) databaseChanged(from, to string) {
+	s.logger.Info("database version changed", "from", from, "to", to)
+	s.telemetry.Event("info", "database_version", "The database version changed from "+from+" to "+to)
+	s.settings.clear()
+	s.prepared.forgetAll()
+	s.variables.forgetAll()
 }
 
 // tags: server_facts

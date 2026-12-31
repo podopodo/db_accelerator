@@ -74,7 +74,8 @@ type Service struct {
 	timeouts          timeouts
 	facts             factCache
 	settings          settingCache
-	prepared          preparedAnswers
+	prepared          answerCache // of PREPARE
+	variables         answerCache // of statements that read variables
 	kills             chan struct{}
 	telemetry         *telemetry.Recorder
 	sessions          sessionList

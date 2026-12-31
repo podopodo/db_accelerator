@@ -87,7 +87,7 @@ func TestSetPinned(t *testing.T) {
 	for _, query := range []string{
 		"SET insert_id=5", "SET last_insert_id=5", "SET identity=5", "SET timestamp=1", "SET rand_seed1=1", "SET rand_seed2=1",
 		"SET pseudo_thread_id=1", "SET pseudo_slave_mode=1", "SET pseudo_replica_mode=1", "SET gtid_next='AUTOMATIC'", "SET server_id=1",
-		"SET sql_log_bin=0", "SET debug='d'", "SET debug_sync='x'", "SET warning_count=1", "SET error_count=1",
+		"SET character_set_database=latin1", "SET SESSION collation_database=latin1_bin", "SET sql_log_bin=0", "SET debug='d'", "SET debug_sync='x'", "SET warning_count=1", "SET error_count=1",
 		"SET transaction_allow_batching=1", "SET profiling=1", "SET sql_auto_is_null=1", "SET gtid_seq_no=1",
 		"SET sql_mode=CONCAT(@@sql_mode, ',ANSI')", "SET sql_mode=(SELECT 'a,b')", "SET sql_mode=@@global.sql_mode", "SET a=1+1", "SET a=-b",
 		"SET a='x' 'y'", "SET a=N'x'", "SET a=x'41'", "SET a=CURRENT_USER", "SET a=b.c", "SET a.b=1", "SET @@a.b=1",

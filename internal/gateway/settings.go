@@ -40,12 +40,34 @@ func isCharsetKey(key string) bool {
 	return false
 }
 
+// mayWarnLater reports that settings which gave a warning can still be applied
+// at another time. Other values, such as a number out of range, can turn from a
+// warning into an error when sql_mode changes.
+// tags: session_settings, session_diagnostics
+func mayWarnLater(settings []sqlscan.Setting) bool {
+	for _, setting := range settings {
+		if setting.Key != "names" && setting.Key != "sql_mode" {
+			return false
+		}
+	}
+	return true
+}
+
+// standsAlone reports that a setting neither changes others nor is changed by
+// them. Repeating it then changes nothing. Applications often do: WordPress
+// selects its schema again after it has set sql_mode.
+// tags: session_settings
+func standsAlone(key string) bool { return key == "database" || key == "sql_mode" }
+
 // with returns the profile after the client applied more settings. A later
 // value replaces an earlier one; SET NAMES replaces every charset setting.
 // tags: session_settings
 func (p profile) with(settings []sqlscan.Setting) profile {
 	entries := append([]sqlscan.Setting(nil), p.entries...)
 	for _, setting := range settings {
+		if current, ok := (profile{entries: entries}).entry(setting.Key); ok && current == setting && standsAlone(setting.Key) {
+			continue
+		}
 		kept := entries[:0]
 		for _, entry := range entries {
 			if entry.Key != setting.Key && !(setting.Key == "names" && isCharsetKey(entry.Key)) {
@@ -189,15 +211,23 @@ func (s *Service) resetLink(ctx context.Context, conn *databaseConn) error {
 	return nil
 }
 
-// settingCache remembers settings the database accepted without a warning.
-// Frameworks send the same SET on every connect; repeating one needs no
-// database round trip because the settings are applied before the next query.
+// settingCache remembers settings the database accepted. Frameworks send the
+// same SET on every connect; repeating one needs no database round trip because
+// the settings are applied before the next query.
+//
+// Some values give a warning, such as most values of sql_mode in MySQL 8. It
+// belongs to the whole statement, and its text depends on the session, so it is
+// kept for exactly that statement in a session with exactly these settings.
 type settingCache struct {
 	mu       sync.RWMutex
 	accepted map[string]struct{}
+	warned   map[string]diagnostics
 }
 
-const maxAcceptedSettings = 1024
+const (
+	maxAcceptedSettings = 1024
+	maxSettingBytes     = 8 << 10 // longer texts and warning lists are not remembered
+)
 
 // tags: session_settings
 func (c *settingCache) knows(settings []sqlscan.Setting) bool {
@@ -222,14 +252,48 @@ func (c *settingCache) remember(settings []sqlscan.Setting) {
 		c.accepted = make(map[string]struct{})
 	}
 	for _, setting := range settings {
-		c.accepted[setting.SQL] = struct{}{}
+		if len(setting.SQL) <= maxSettingBytes {
+			c.accepted[setting.SQL] = struct{}{}
+		}
 	}
+}
+
+// tags: session_settings, session_diagnostics
+func warnedKey(before profile, settings []sqlscan.Setting) string {
+	return before.key + "\x00" + newProfile(settings).key
+}
+
+// warnings returns what the database warned of when a session with the settings
+// before made these.
+// tags: session_settings, session_diagnostics
+func (c *settingCache) warnings(before profile, settings []sqlscan.Setting) (diagnostics, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if len(c.warned) == 0 {
+		return diagnostics{}, false
+	}
+	notes, ok := c.warned[warnedKey(before, settings)]
+	return notes, ok
+}
+
+// tags: session_settings, session_diagnostics
+func (c *settingCache) rememberWarnings(before profile, settings []sqlscan.Setting, notes diagnostics) {
+	key := warnedKey(before, settings)
+	if len(notes.frames) == 0 || len(notes.frames)+len(key) > maxSettingBytes {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.warned == nil || len(c.warned) >= maxAcceptedSettings {
+		c.warned = make(map[string]diagnostics)
+	}
+	c.warned[key] = notes
 }
 
 // tags: session_settings
 func (c *settingCache) clear() {
 	c.mu.Lock()
-	c.accepted = nil
+	c.accepted, c.warned = nil, nil
 	c.mu.Unlock()
 }
 

@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	protocol "github.com/podopodo/db_accelerator/internal/protocol/mysql"
+	"github.com/podopodo/db_accelerator/internal/sqlscan"
 )
 
 // tags: testkit, prepared_statements
@@ -66,16 +68,16 @@ func protocolFrame(payload []byte) []byte {
 
 // tags: prepared_statements
 func TestPreparedAnswersStayWithinTheirLimits(t *testing.T) {
-	var answers preparedAnswers
+	var answers answerCache
 	now := time.Now()
-	answer := func(size int) *preparedAnswer { return &preparedAnswer{frames: make([]byte, size), storedAt: now} }
+	answer := func(size int) *storedAnswer { return &storedAnswer{frames: make([]byte, size), storedAt: now} }
 	check := func() {
 		t.Helper()
 		total := 0
 		for key, stored := range answers.byKey {
 			total += len(key) + len(stored.frames)
 		}
-		if total != answers.bytes || total > maxPreparedAnswerBytes || len(answers.byKey) > maxPreparedAnswers {
+		if total != answers.bytes || total > maxAnswerBytes || len(answers.byKey) > maxAnswers {
 			t.Fatalf("%d answers with %d bytes, counted %d", len(answers.byKey), total, answers.bytes)
 		}
 	}
@@ -86,19 +88,19 @@ func TestPreparedAnswersStayWithinTheirLimits(t *testing.T) {
 	if found := answers.find("a", now); found == nil || len(found.frames) != 20 {
 		t.Fatalf("found %+v", found)
 	}
-	if answers.find("a", now.Add(preparedAnswerLifetime+1)) != nil || answers.find("a", now) != nil {
+	if answers.find("a", now.Add(answerLifetime+1)) != nil || answers.find("a", now) != nil {
 		t.Fatal("an old answer was used or kept")
 	}
-	answers.store("big", answer(maxOnePreparedAnswer), generation)
+	answers.store("big", answer(maxOneAnswer), generation)
 	if len(answers.byKey) != 0 {
 		t.Fatal("an answer above the limit was kept")
 	}
-	for index := range maxPreparedAnswers + 10 {
+	for index := range maxAnswers + 10 {
 		answers.store(fmt.Sprint(index), answer(100), generation)
 	}
 	check()
-	for index := range 2 * maxPreparedAnswerBytes / maxOnePreparedAnswer {
-		answers.store(fmt.Sprint("large ", index), answer(maxOnePreparedAnswer-20), generation)
+	for index := range 2 * maxAnswerBytes / maxOneAnswer {
+		answers.store(fmt.Sprint("large ", index), answer(maxOneAnswer-20), generation)
 	}
 	check()
 	answers.drop("not there")
@@ -125,5 +127,68 @@ func TestBeginsPlainly(t *testing.T) {
 		if beginsPlainly(query) {
 			t.Errorf("%q is not a plain BEGIN", query)
 		}
+	}
+}
+
+// tags: gateway_query, session_settings
+func TestReadsSettledVariables(t *testing.T) {
+	for _, query := range []string{
+		"SELECT @@SESSION.sql_mode", "select @@sql_mode", "SELECT @@version_comment LIMIT 1", "select @@version_comment limit 1;",
+		"SELECT @@max_allowed_packet, @@session.time_zone,@@autocommit ; ",
+	} {
+		if !readsSettledVariables(query) {
+			t.Errorf("%q reads settled variables", query)
+		}
+	}
+	for _, query := range []string{
+		"", "SELECT 1", "SELECT @@", "SELECT @@read_only", "SELECT @@hostname", "SELECT @@global.sql_mode", "SELECT @@last_insert_id", "SELECT @@warning_count",
+		"SELECT @@timestamp", "SELECT @@sql_mode, NOW()", "SELECT @@sql_mode, @@read_only", "SELECT @@sql_mode FROM t", "SELECT @@sql_mode INTO @x", "SELECT @@sql_mode AS m",
+		"SELECT @@sql_mode; SELECT 1", "SELECT @@sql_mode -- c", "SELECT @@sql_mode, (SELECT 1)", "SELECT @@session.global.sql_mode", "SELECT @@sql_mode LIMIT 0", "SELECT @@sql_mode,",
+		"SELECT @@sql_mode" + strings.Repeat(", @@sql_mode", 100),
+	} {
+		if readsSettledVariables(query) {
+			t.Errorf("%q was taken for settled variables", query)
+		}
+	}
+}
+
+// tags: session_settings, session_diagnostics
+func TestSettingWarningsBelongToOneStatementInOneState(t *testing.T) {
+	var cache settingCache
+	mode := []sqlscan.Setting{{Key: "sql_mode", SQL: "SESSION sql_mode='A'"}}
+	schema, other := newProfile([]sqlscan.Setting{databaseSetting("a")}), newProfile([]sqlscan.Setting{databaseSetting("b")})
+	cache.rememberWarnings(schema, mode, diagnostics{warnings: 1, frames: []byte("list")})
+	if notes, ok := cache.warnings(schema, mode); !ok || notes.warnings != 1 || string(notes.frames) != "list" {
+		t.Fatalf("notes = %+v, %t", notes, ok)
+	}
+	if _, ok := cache.warnings(other, mode); ok {
+		t.Error("a session with other settings got the warnings")
+	}
+	if _, ok := cache.warnings(schema, append(mode, mode...)); ok {
+		t.Error("another statement got the warnings")
+	}
+	if cache.knows(mode) {
+		t.Error("the setting counts as one without a warning")
+	}
+	cache.rememberWarnings(other, mode, diagnostics{warnings: 1})
+	cache.rememberWarnings(other, mode, diagnostics{warnings: 1, frames: make([]byte, maxSettingBytes)})
+	if _, ok := cache.warnings(other, mode); ok {
+		t.Error("a list that is missing or too long was remembered")
+	}
+	long := []sqlscan.Setting{{Key: "sql_mode", SQL: strings.Repeat("x", maxSettingBytes+1)}}
+	cache.remember(long)
+	cache.rememberWarnings(schema, long, diagnostics{warnings: 1, frames: []byte("list")})
+	if _, ok := cache.warnings(schema, long); ok || cache.knows(long) {
+		t.Error("a very long setting was remembered")
+	}
+	for index := range 2*maxAcceptedSettings + 5 {
+		cache.rememberWarnings(newProfile([]sqlscan.Setting{databaseSetting(fmt.Sprint(index))}), mode, diagnostics{warnings: 1, frames: []byte("list")})
+	}
+	if len(cache.warned) > maxAcceptedSettings {
+		t.Errorf("%d lists are kept", len(cache.warned))
+	}
+	cache.clear()
+	if _, ok := cache.warnings(schema, mode); ok {
+		t.Error("clear left something")
 	}
 }

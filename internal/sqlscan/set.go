@@ -203,6 +203,8 @@ func replayable(name string, value literal) bool {
 		"debug", "debug_dbug", "debug_sync", "warning_count", "error_count", "transaction_allow_batching", "profiling",
 		"transaction": // the word is not a variable and would read as SET SESSION TRANSACTION
 		return false
+	case "character_set_database", "collation_database": // USE sets them as well
+		return false
 	case "autocommit":
 		return value.boolean() != ""
 	case "sql_auto_is_null": // makes WHERE id IS NULL read the last insert ID

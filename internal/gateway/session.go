@@ -56,6 +56,10 @@ type session struct {
 	notes    diagnostics
 	sql      string // text of the command being served, when it has one
 
+	// learnWarnings is set after a SET with a warning, until its warning list has
+	// been read.
+	learnWarnings func(diagnostics)
+
 	// alive checks for await whether the client is still there and leaves the
 	// answer in gone. It is made once, not for every statement.
 	alive func() error
@@ -232,6 +236,15 @@ func (s *session) replyOK() error {
 	return err
 }
 
+// replyWarned is replyOK for a statement that is known to give warnings.
+// tags: gateway_session, session_diagnostics
+func (s *session) replyWarned(notes diagnostics) error {
+	s.service.localAnswers.Add(1)
+	s.notes = notes
+	_, err := s.client.WriteMessage(1, protocol.OKPayload(0, 0, s.status, notes.warnings))
+	return err
+}
+
 // tags: gateway_session
 func (s *session) inTransaction() bool {
 	return s.status&protocol.ServerStatusInTransaction != 0
@@ -298,6 +311,8 @@ func (s *session) take(ctx context.Context, bytes int) error {
 // client needs to keep it.
 // tags: gateway_session, connection_pool
 func (s *session) settle(ctx context.Context) error {
+	learn := s.learnWarnings
+	s.learnWarnings = nil
 	if s.conn == nil {
 		return nil
 	}
@@ -307,6 +322,9 @@ func (s *session) settle(ctx context.Context) error {
 	if s.notes.errors > 0 || (s.notes.warnings > 0 && s.holding() == "") {
 		if err := s.control(ctx, s.readDiagnostics); err != nil {
 			return s.dropConnection()
+		}
+		if learn != nil && !s.notes.lost {
+			learn(s.notes)
 		}
 	}
 	if reason := s.holding(); reason != "" {

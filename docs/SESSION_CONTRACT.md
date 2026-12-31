@@ -30,10 +30,13 @@ A client holds its connection while it has an open transaction, `autocommit=0` w
 
 Some answers are known in advance. The client gets them at once, which saves the way to the database.
 
-- **`SET` and `USE` with values the database has accepted before.** They are applied before the next statement.
+- **`SET` and `USE` with values the database has accepted before.** They are applied before the next statement. If the database warned when a client with the same settings sent the same `SET`, the client gets the same warnings.
+- **`SELECT` of session variables such as `@@SESSION.sql_mode`, if a client with the same settings has asked the same in the last minute.** This covers the variables that applications read when they connect: `sql_mode`, `autocommit`, character sets, `time_zone`, the isolation level, `max_allowed_packet`, `lower_case_table_names` and the version. `read_only`, `hostname` and all others are always read from the database.
 - **`COMMIT` and `ROLLBACK` without a transaction.**
 - **`BEGIN`, `BEGIN WORK` and `START TRANSACTION`.** The database gets it at the same time. The first statement of the transaction is sent only after the database has confirmed that the transaction began. If it does not, that statement fails, and the client is disconnected. Forms such as `START TRANSACTION READ ONLY` wait for the database.
 - **A `PREPARE` that a client with the same settings has sent in the last minute.** The database prepares the statement when it is executed on a connection for the first time. All remembered answers are dropped when a client of this accelerator changes a table. If another program does, two things can differ from a direct connection until the statement runs once: `PREPARE` still describes the old columns, and a dropped table is reported by `EXECUTE` instead of `PREPARE`. The rows and their columns are always the current ones.
+
+If an administrator changes a global variable, clients can get the old value for about half an hour, because a connection in the pool keeps what it started with. Restart the accelerator to apply it at once.
 
 ## Can you rely on transactions?
 

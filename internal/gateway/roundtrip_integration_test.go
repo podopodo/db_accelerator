@@ -370,3 +370,136 @@ func TestIntegrationFoundRowsSurvivePrepare(t *testing.T) {
 		}
 	}
 }
+
+// Applications set up their session each time they connect. This is what
+// WordPress sends. Most values of sql_mode give a warning in MySQL 8.
+var connectStatements = []string{
+	"SET NAMES utf8mb4", "SET NAMES 'utf8mb4' COLLATE 'utf8mb4_unicode_520_ci'", "SELECT @@SESSION.sql_mode",
+	"SET SESSION sql_mode='NO_ZERO_IN_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION'",
+}
+
+// The first statement of a page must be the first one the database sees of it,
+// once another page has set up its session in the same way.
+// tags: session_settings, performance
+func TestIntegrationRepeatedSetupNeedsNoStatements(t *testing.T) {
+	l := newLab(t, func(cfg *config.Config) { cfg.Limits.MaxUpstreamConnections = 1 })
+	page := func() (questions int) {
+		client := l.client(nil)
+		defer client.conn.Quit()
+		for _, statement := range connectStatements {
+			client.frames(statement)
+		}
+		client.exec("USE " + l.schema)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		rows, err := client.conn.QueryRows(ctx, "SHOW SESSION STATUS LIKE 'Questions'", 2)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("read counter: %v", err)
+		}
+		_, _ = fmt.Sscan(*rows[0][1], &questions)
+		return questions
+	}
+	page()
+	last, resets, changes := page(), l.service.sessionResets.Load(), l.service.settingChanges.Load()
+	for range 5 {
+		now := page()
+		if now != last+1 {
+			t.Fatalf("a page with one query sent %d statements", now-last)
+		}
+		last = now
+	}
+	if l.service.sessionResets.Load() != resets || l.service.settingChanges.Load() != changes {
+		t.Fatalf("%d resets and %d changes of settings for pages with the same settings", l.service.sessionResets.Load()-resets, l.service.settingChanges.Load()-changes)
+	}
+}
+
+// Whatever comes from memory must look exactly like the database's answer.
+// tags: session_settings, session_diagnostics, differential_test
+func TestIntegrationSetupAnswersMatchTheDatabase(t *testing.T) {
+	l := newLab(t, func(cfg *config.Config) { cfg.Limits.MaxUpstreamConnections = 2 })
+	l.must("CREATE TABLE " + l.schema + ".t (id INT)")
+	const state = "SELECT @@sql_mode, DATABASE(), @@collation_connection, @@character_set_results, @@autocommit, 'a\\\\b'"
+	reads := []string{"SELECT @@sql_mode", "SELECT @@session.autocommit, @@time_zone", "select @@version_comment limit 1", "SELECT @@max_allowed_packet", "SELECT @@character_set_client, @@collation_connection;"}
+	diagnostic := []string{"SHOW WARNINGS", "SHOW COUNT(*) WARNINGS", "SHOW WARNINGS"}
+	var script []string
+	add := func(statements ...string) { script = append(script, statements...) }
+	add(connectStatements...)
+	add(diagnostic...)
+	add(state)
+	for _, setup := range []string{
+		"SET SESSION sql_mode='ANSI_QUOTES,NO_BACKSLASH_ESCAPES,NO_ZERO_DATE'", "SET NAMES latin1", "SET SESSION sql_mode='NO_ZERO_DATE'",
+		"SET SESSION sql_mode='NO_ZERO_DATE', time_zone='+05:00'", "SET autocommit=0", "SET SESSION sql_mode='STRICT_TRANS_TABLES,NO_ZERO_DATE'",
+		"SET SESSION sql_mode='NO_SUCH_MODE'", "SET autocommit=1",
+		"SET SESSION sql_mode='PAD_CHAR_TO_FULL_LENGTH'",                                                        // MySQL warns only when this mode is new
+		"SET SESSION sql_mode='STRICT_ALL_TABLES'", "SET SESSION sql_mode=''", "SET SESSION sort_buffer_size=1", // too small, which is an error in strict mode
+	} {
+		add(setup)
+		add(diagnostic...)
+		add(reads...)
+		// MariaDB keeps a warning list until a statement uses a table. The gateway
+		// does not imitate that.
+		add(setup, setup, "SHOW WARNINGS", "SELECT @@sql_mode", state, "SELECT COUNT(*) FROM t")
+	}
+	add("SET SESSION sql_mode=''", "SET SESSION sort_buffer_size=1", "SELECT 1", state)
+	// Inside a transaction the answers carry another status.
+	add("BEGIN")
+	add(reads...)
+	add("SET SESSION sql_mode='NO_ZERO_DATE'", "SHOW WARNINGS", "SELECT @@sql_mode", "ROLLBACK", "SELECT @@sql_mode", state)
+	// USE changes this variable too, so the client keeps its connection from here.
+	add("SET SESSION character_set_database=latin1", "USE "+l.schema, "SELECT @@character_set_database", state)
+
+	record := func(client *rawClient) [][]byte {
+		defer client.conn.Quit()
+		answers := make([][]byte, len(script))
+		for index, query := range script {
+			answers[index] = client.frames(query)
+		}
+		return answers
+	}
+	want := record(l.direct(nil))
+	for round := range 3 {
+		before := l.service.localAnswers.Load()
+		for index, got := range record(l.client(nil)) {
+			if !bytes.Equal(got, want[index]) {
+				t.Fatalf("round %d, statement %d, %s\n%s", round, index, script[index], difference(want[index], got))
+			}
+		}
+		t.Logf("round %d: %d of %d answers came from memory", round, l.service.localAnswers.Load()-before, len(script))
+	}
+}
+
+// tags: session_settings, failure_recovery
+func TestIntegrationVariablesAreAskedAgainWhenInDoubt(t *testing.T) {
+	l := newLab(t, nil)
+	const query = "SELECT @@SESSION.sql_mode"
+	client := l.client(nil)
+	fromMemory := func(what string, want bool) {
+		t.Helper()
+		before := l.service.localAnswers.Load()
+		client.exec(query)
+		if got := l.service.localAnswers.Load() != before; got != want {
+			t.Errorf("%s: answered from memory = %t", what, got)
+		}
+	}
+	fromMemory("first", false)
+	fromMemory("second", true)
+	l.service.queueRefusedAt.Store(time.Now().UnixNano())
+	fromMemory("while the database has trouble", false)
+	l.service.queueRefusedAt.Store(0)
+	fromMemory("afterwards", true)
+	l.service.variables.forgetAll()
+	fromMemory("after the answers were dropped", false)
+	fromMemory("once more", true)
+	l.service.databaseChanged("old", "new")
+	fromMemory("after an upgrade of the database", false)
+	waiting := l.client(nil)
+	waiting.exec(query)
+	client.exec("SET @x = 1")
+	fromMemory("with a connection of its own", false)
+
+	l.proxy.set(true)
+	l.service.databaseFailed(errors.New("the test took the database away"))
+	if _, err := waiting.try(query); err == nil {
+		t.Error("a client was told about variables while the database is down")
+	}
+}

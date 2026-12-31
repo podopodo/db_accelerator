@@ -98,7 +98,7 @@ func (s *session) preparedKey(query string) string {
 // answerPrepare answers PREPARE without the database. EXECUTE prepares the
 // statement on its connection where necessary.
 // tags: prepared_statements
-func (s *session) answerPrepare(created *clientStatement, answer *preparedAnswer) error {
+func (s *session) answerPrepare(created *clientStatement, answer *storedAnswer) error {
 	created.parameters, created.columns = answer.parameters, answer.columns
 	s.adoptStatement(created)
 	s.service.localAnswers.Add(1)

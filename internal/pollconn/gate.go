@@ -21,10 +21,11 @@ const (
 	// one is for connections whose answers regularly take longer, such as those
 	// with inserts, and needs a machine with little else to do. The thinking one
 	// is for a client that works for a moment between two statements, as a PHP
-	// page does. It pays only while this is the only active client.
+	// page does. It pays only while this is the only active client, and then
+	// comes first: a page is over before a forecast could learn.
 	shortBudget    = 50 * time.Microsecond
 	longBudget     = 200 * time.Microsecond
-	thinkingBudget = time.Millisecond
+	thinkingBudget = 3 * time.Millisecond
 
 	// alone is how long no other client may have sent anything before a client
 	// counts as the only active one.
@@ -141,12 +142,12 @@ func inCompany(now time.Time) bool { return now.UnixNano()-tookTurns.Load() < in
 // tags: network_polling
 func (f *forecast) budget(only func() bool) time.Duration {
 	switch {
+	case f.thinking.high() && ample.Load() && only():
+		return thinkingBudget
 	case f.short < maxConfidence && f.long.high() && ample.Load():
 		return longBudget
 	case f.short.high():
 		return shortBudget
-	case f.thinking.high() && ample.Load() && only():
-		return thinkingBudget
 	}
 	return 0
 }

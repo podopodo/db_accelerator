@@ -60,6 +60,8 @@ func TestForecastFollowsRecentWaits(t *testing.T) {
 	learn(idle, idle, idle)
 	expect("when the client pauses every time", 0)
 	learn(quick, quick, quick)
+	expect("when the only client goes on at once", thinkingBudget)
+	only = false
 	expect("when it no longer does", shortBudget)
 }
 

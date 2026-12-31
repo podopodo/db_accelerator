@@ -133,11 +133,11 @@ def latency():
         "connect, read, write in a transaction, leave, 1 client": ("/request.lua", 1), "connect, read, write in a transaction, leave, 16 clients": ("/request.lua", 16),
     }
     runs = {name: {side: [] for side in HOSTS} for name in loads}
-    for turn in range(3):
+    for turn in range(5):  # the disk of a PC may stall for seconds, so many short turns
         for name, (script, threads) in loads.items():
             for side in list(HOSTS)[:: 1 if turn % 2 else -1]:
                 extra = ("--reads=1", "--other_work=0") if script == "/request.lua" else ()
-                runs[name][side].append(sysbench(side, script, threads, 4, *extra))
+                runs[name][side].append(sysbench(side, script, threads, 3, *extra))
     middle = lambda rows: {key: round(statistics.median(row[key] for row in rows), 3) for key in ("median_ms", "p95_ms", "p99_ms", "per_second")}
     return {name: {side: middle(rows) for side, rows in sides.items()} for name, sides in runs.items()}
 

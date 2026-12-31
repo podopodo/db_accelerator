@@ -35,7 +35,7 @@ The pooled gateway was rebuilt. Applications can now use it unchanged.
 ### Changed
 
 - Statements pass faster. The accelerator uses only as many processors as the load needs and stays within the CPU limit of its container, which it exceeded before and was then stopped by the kernel several times per second.
-- A repeated `PREPARE` is answered from memory, `BEGIN` does not wait for the database, and `LAST_INSERT_ID()` needs no extra statement while a client goes on without a pause. [What this means for a client](docs/SESSION_CONTRACT.md#what-is-answered-before-the-database-was-asked).
+- A repeated `PREPARE` is answered from memory, `BEGIN` does not wait for the database, and `LAST_INSERT_ID()` needs no extra statement while a client goes on without a pause. The settings that applications such as WordPress make each time they connect no longer reach the database when nothing changes. [What this means for a client](docs/SESSION_CONTRACT.md#what-is-answered-before-the-database-was-asked).
 - `config init` and the example configuration use `pooled` mode.
 - `limits.max_upstream_connections` is 50 by default instead of 200, which was more than MySQL and MariaDB allow by default.
 - Without an admin token the console answers only local requests, and `server.admin_listen` must be a loopback address.

@@ -21,8 +21,9 @@ type request struct {
 
 	prepared   *clientStatement // EXECUTE
 	rewriteID  *uint32          // PREPARE: statement id shown to the client
-	recorder   *answerRecorder  // PREPARE: keeps a copy of the answer
+	recorder   *answerRecorder  // keeps a copy of the answer
 	keepsState bool             // a ping changes no session state
+	clean      bool             // set by run: complete, without error or warning
 }
 
 type clientGoneError struct{ cause error }
@@ -46,6 +47,9 @@ func (s *session) query(ctx context.Context, payload []byte) error {
 	if s.canBeginAhead(statement, query) {
 		return s.beginAhead(ctx, statement, query)
 	}
+	if !s.holds() && readsSettledVariables(query) {
+		return s.readVariables(ctx, statement, query, payload)
+	}
 	return s.run(ctx, &request{statement: statement, query: query, payload: payload, shape: wire.ShapeQuery})
 }
 
@@ -61,7 +65,13 @@ func (s *session) answerWithoutDatabase(ctx context.Context, statement sqlscan.S
 	}
 	switch statement.Kind {
 	case sqlscan.KindSet:
-		if len(statement.Settings) > 0 && s.service.settings.knows(statement.Settings) && s.applySettings(statement.Settings) {
+		if len(statement.Settings) == 0 {
+			return false, nil
+		}
+		if notes, known := s.service.settings.warnings(s.settings, statement.Settings); known && s.applySettings(statement.Settings) {
+			return true, s.replyWarned(notes)
+		}
+		if s.service.settings.knows(statement.Settings) && s.applySettings(statement.Settings) {
 			return true, s.replyOK()
 		}
 	case sqlscan.KindUse:
@@ -197,6 +207,7 @@ func (s *session) run(ctx context.Context, r *request) error {
 		s.observe(r, started, acquired, summary, true)
 		return s.fail(ctx, r, err, summary)
 	}
+	r.clean = summary.Err == nil && summary.Warnings == 0
 	s.service.markUpstreamReply()
 	s.service.databaseBytes.Add(summary.Bytes)
 	if r.statement.Kind == sqlscan.KindCommit && summary.Err == nil {
@@ -395,13 +406,21 @@ func (s *session) follow(ctx context.Context, r *request, summary wire.Summary) 
 			s.readSQLMode(ctx)
 			return
 		}
+		before := s.settings
 		if !s.applySettings(statement.Settings) {
 			s.readSQLMode(ctx)
 			s.settings = s.settings.with(statement.Settings)
 		}
 		s.service.recordSettings(s.conn, s.settings)
-		if summary.Warnings == 0 {
+		switch {
+		case r.prepared != nil:
+			// The database may have warned at PREPARE already.
+		case summary.Warnings == 0:
 			s.service.settings.remember(statement.Settings)
+		case mayWarnLater(statement.Settings):
+			s.learnWarnings = func(notes diagnostics) {
+				s.service.settings.rememberWarnings(before, statement.Settings, notes)
+			}
 		}
 	case sqlscan.KindUse:
 		setting := []sqlscan.Setting{databaseSetting(statement.Database)}

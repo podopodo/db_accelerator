@@ -67,6 +67,18 @@ func TestProfileKeepsTheLastValueAndKnowsWhatItReplaces(t *testing.T) {
 	if again := results.with([]sqlscan.Setting{names}); len(again.entries) != 2 {
 		t.Fatalf("SET NAMES kept an older charset setting: %q", again.key)
 	}
+	if again := changed.with([]sqlscan.Setting{databaseSetting("a`b"), strict}); again.key != changed.key {
+		t.Fatalf("repeating the schema and sql_mode changed %q to %q", changed.key, again.key)
+	}
+	if other := changed.with([]sqlscan.Setting{databaseSetting("b")}); other.key == changed.key || len(other.entries) != len(changed.entries) {
+		t.Fatalf("another schema left %q", other.key)
+	}
+	// Charset settings overlap, so the last one counts even when it is repeated.
+	connection := sqlscan.Setting{Key: "collation_connection", SQL: "SESSION collation_connection=latin1_bin"}
+	client := sqlscan.Setting{Key: "character_set_connection", SQL: "SESSION character_set_connection=utf8mb4"}
+	if again := login.with([]sqlscan.Setting{connection, client, connection}); again.entries[len(again.entries)-1] != connection {
+		t.Fatalf("a repeated collation did not move behind the charset: %q", again.key)
+	}
 }
 
 // tags: prepared_statements
