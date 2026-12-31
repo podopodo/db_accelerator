@@ -16,6 +16,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -406,5 +407,80 @@ func TestHandshakeDisconnectAtEveryByte(t *testing.T) {
 	c := newConn(&memoryConn{input: script.data, chunk: 1})
 	if err := c.handshake(context.Background(), Config{User: "app", Password: testPassword}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// tags: upstream_wire, failure_recovery
+func TestDialTCPTriesAgainBesideASilentAttempt(t *testing.T) {
+	const again = 10 * time.Millisecond
+	refused := errors.New("refused")
+	var running, most, calls atomic.Int32
+	// silent waits like an attempt whose packets nobody receives.
+	silent := func(ctx context.Context) (net.Conn, error) {
+		most.Store(max(most.Load(), running.Add(1)))
+		defer running.Add(-1)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	settled := func() {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); running.Load() != 0; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%d attempts still run", running.Load())
+			}
+		}
+	}
+
+	ours, theirs := net.Pipe()
+	conn, err := dialTCP(context.Background(), again, func(ctx context.Context) (net.Conn, error) {
+		if calls.Add(1) < 5 {
+			return silent(ctx)
+		}
+		return ours, nil
+	})
+	if err != nil || conn != ours {
+		t.Fatalf("got %v %v", conn, err)
+	}
+	if settled(); most.Load() > 3 { // one more may still be stopping
+		t.Fatalf("%d attempts at once", most.Load())
+	}
+	_ = theirs.Close()
+
+	calls.Store(0)
+	if _, err = dialTCP(context.Background(), again, func(ctx context.Context) (net.Conn, error) {
+		if calls.Add(1) == 1 {
+			return silent(ctx)
+		}
+		return nil, refused
+	}); !errors.Is(err, refused) {
+		t.Fatalf("the refusal was not reported: %v", err)
+	}
+	settled()
+
+	if _, err = dialTCP(context.Background(), time.Hour, func(context.Context) (net.Conn, error) { return nil, refused }); !errors.Is(err, refused) {
+		t.Fatalf("the refusal was not reported at once: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*again)
+	defer cancel()
+	_, err = dialTCP(ctx, again, silent)
+	wantNetError(t, err, true)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v", err)
+	}
+	settled()
+
+	// A connection that comes too late is closed.
+	ctx, cancel = context.WithCancel(context.Background())
+	late, other := net.Pipe()
+	release := make(chan struct{})
+	time.AfterFunc(again, cancel)
+	if _, err = dialTCP(ctx, time.Hour, func(context.Context) (net.Conn, error) { <-release; return late, nil }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	close(release)
+	_ = other.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err = other.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("the late connection was not closed: %v", err)
 	}
 }

@@ -222,6 +222,7 @@ type switchProxy struct {
 	listener net.Listener
 	mu       sync.Mutex
 	down     bool
+	silent   bool
 	links    map[net.Conn]struct{}
 	cutAt    []byte // cut a connection when it is about to carry this
 }
@@ -257,7 +258,7 @@ func (p *switchProxy) port() int { return p.listener.Addr().(*net.TCPAddr).Port 
 func (p *switchProxy) serve(client net.Conn) {
 	defer client.Close()
 	p.mu.Lock()
-	down := p.down
+	down, silent := p.down, p.silent
 	p.links[client] = struct{}{}
 	p.mu.Unlock()
 	defer func() {
@@ -266,6 +267,10 @@ func (p *switchProxy) serve(client net.Conn) {
 		p.mu.Unlock()
 	}()
 	if down {
+		return
+	}
+	if silent {
+		_, _ = io.Copy(io.Discard, client)
 		return
 	}
 	server, err := net.Dial("tcp", p.target)
@@ -302,6 +307,14 @@ func (p *switchProxy) cutBefore(request string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.cutAt = []byte(request)
+}
+
+// silence makes new connections wait for an answer that never comes.
+// tags: testkit
+func (p *switchProxy) silence(on bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.silent = on
 }
 
 // set cuts every open connection and refuses new ones while down is true.
@@ -534,6 +547,70 @@ func TestIntegrationSchemaFollowsTheClient(t *testing.T) {
 		t.Fatalf("login with an unknown schema: %v", err)
 	}
 	first.expect("SELECT 1", "1")
+}
+
+// One login per minute reads the server facts again. While a database restarts
+// it may get no answer for seconds, and nobody must wait for that.
+// tags: gateway_login, server_facts, failure_recovery
+func TestIntegrationLoginsDoNotWaitForASilentDatabase(t *testing.T) {
+	l := newLab(t, nil)
+	login := func(what string, limit time.Duration) {
+		t.Helper()
+		started := time.Now()
+		conn, err := l.dial(nil)
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		conn.Quit()
+		if took := time.Since(started); took > limit {
+			t.Fatalf("%s: the login took %s", what, took)
+		}
+	}
+	age := func(by time.Duration) (read time.Time) {
+		l.service.facts.mu.Lock()
+		defer l.service.facts.mu.Unlock()
+		l.service.facts.readAt = time.Now().Add(-by)
+		return l.service.facts.readAt
+	}
+	facts := func() (*serverFacts, time.Time, bool) {
+		l.service.facts.mu.Lock()
+		defer l.service.facts.mu.Unlock()
+		return l.service.facts.value, l.service.facts.readAt, l.service.facts.reading != nil
+	}
+	login("first", 5*time.Second)
+	before, _, _ := facts()
+
+	aged := age(factsLifetime * 3 / 2)
+	login("old facts", 5*time.Second)
+	eventually(t, "the facts are read again", func() bool { _, read, _ := facts(); return read.After(aged) })
+	if now, _, _ := facts(); now != before {
+		t.Fatal("the same facts were replaced, and with them the login collations")
+	}
+
+	l.proxy.silence(true)
+	age(factsLifetime * 3 / 2)
+	login("old facts, silent database", factsPatience)
+	login("again", factsPatience)
+	age(factsLifetime * 10)
+	login("very old facts, silent database", 4*factsPatience)
+	if _, _, reading := facts(); !reading {
+		t.Fatal("nobody reads the facts")
+	}
+	l.proxy.silence(false)
+	// Another connection finds a new version while that attempt still hangs.
+	l.service.forgetFactsIfChanged("another version")
+	login("after an upgrade", factsPatience)
+	if now, _, reading := facts(); now == nil || now == before || reading {
+		t.Fatal("the facts were not read again")
+	}
+	after, read, _ := facts()
+	l.proxy.set(true) // ends the silent connection
+	l.proxy.set(false)
+	time.Sleep(100 * time.Millisecond)
+	if now, at, _ := facts(); now != after || at != read {
+		t.Fatal("the older attempt changed the facts")
+	}
+	eventually(t, "statements work", func() bool { _, err := l.client(nil).try("SELECT 1"); return err == nil })
 }
 
 // Scripts that restore a backup drop the schema they are in and create it again.

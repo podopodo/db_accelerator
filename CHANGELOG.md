@@ -19,6 +19,7 @@ The pooled gateway was rebuilt. Applications can now use it unchanged.
 - `SELECT FOUND_ROWS()` works as a prepared statement, as PHP sends it.
 - Answers that MariaDB does not give itself carry its status flag for `ANSI_QUOTES`.
 - A prepared statement keeps the schema, `sql_mode` and character set it was prepared with. After `USE`, it could run on the tables of the new schema.
+- After a restart of the database, all clients could wait 3 to 4 seconds longer than necessary for one connection attempt or name lookup that got no answer. A new attempt is now made beside it every half second, and logins no longer wait for a check of the database that runs once a minute.
 - After `DROP DATABASE` of the current schema, a client can go on, for example with `CREATE DATABASE`. Every statement failed until it selected another schema.
 - All long parameter data of a client counts towards one limit of 64 MiB.
 

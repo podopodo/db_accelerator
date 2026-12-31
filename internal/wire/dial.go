@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"time"
 
 	"github.com/podopodo/db_accelerator/internal/pollconn"
 
@@ -18,6 +19,10 @@ const (
 	mariadbVersionPrefix = "5.5.5-"
 	clientName           = "db-accelerator"
 	clientMaxPacket      = 1 << 30
+
+	// redialAfter is how long a TCP connection attempt may stay without any
+	// answer before another one is made beside it.
+	redialAfter = 500 * time.Millisecond
 )
 
 // The capabilities decide the packet format, so they are fixed: response
@@ -51,9 +56,14 @@ func Dial(ctx context.Context, config Config) (*Conn, error) {
 		ctx, cancel = context.WithTimeout(ctx, config.DialTimeout)
 		defer cancel()
 	}
-	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", config.Address)
+	raw, err := dialTCP(ctx, redialAfter, func(ctx context.Context) (net.Conn, error) {
+		// A resolver lets lookups of the same name that run at once share one
+		// answer. With its own, an attempt does not wait for an older lookup.
+		dialer := net.Dialer{Resolver: new(net.Resolver)}
+		return dialer.DialContext(ctx, "tcp", config.Address)
+	})
 	if err != nil {
-		return nil, fmt.Errorf("wire: dial: %w", err)
+		return nil, fmt.Errorf("wire: dial %s: %w", config.Address, err)
 	}
 	c := newConn(pollconn.Wrap(raw))
 	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
@@ -69,6 +79,57 @@ func Dial(ctx context.Context, config Config) (*Conn, error) {
 		return nil, err
 	}
 	return c, nil
+}
+
+// dialTCP returns the result of the first attempt that has one. An attempt made
+// while a server restarts or moves can stay without an answer for seconds, when
+// its address belongs to nobody or its name is unknown for a moment: Docker's
+// name server then takes 4 seconds. A new attempt gets through as soon as the
+// server is back. Two at most run at once: the first, for slow networks, and the
+// latest.
+// tags: upstream_wire, failure_recovery
+func dialTCP(ctx context.Context, again time.Duration, dial func(context.Context) (net.Conn, error)) (net.Conn, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type result struct {
+		conn     net.Conn
+		err      error
+		replaced func() error
+	}
+	results := make(chan result)
+	attempt := func(own context.Context) {
+		conn, err := dial(own)
+		select {
+		case results <- result{conn, err, own.Err}:
+		case <-ctx.Done():
+			if conn != nil {
+				_ = conn.Close()
+			}
+		}
+	}
+	go attempt(ctx)
+	ticker := time.NewTicker(again)
+	defer ticker.Stop()
+	replace := func() {}
+	for {
+		select {
+		case received := <-results:
+			switch {
+			case received.err == nil:
+				return received.conn, nil
+			case ctx.Err() != nil: // reported below
+			case received.replaced() == nil:
+				return nil, received.err
+			}
+		case <-ticker.C:
+			replace()
+			latest, stop := context.WithCancel(ctx)
+			replace = stop
+			go attempt(latest)
+		case <-ctx.Done():
+			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: ctx.Err()}
+		}
+	}
 }
 
 // tags: upstream_wire

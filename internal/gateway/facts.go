@@ -27,6 +27,7 @@ type serverFacts struct {
 	mariaDB   bool
 	sqlMode   string
 	defaultID byte // collation id for the greeting
+	firstRead time.Time
 
 	mu     sync.Mutex
 	logins map[byte]collation // what each login collation id turns into
@@ -34,6 +35,7 @@ type serverFacts struct {
 
 const (
 	factsLifetime   = time.Minute
+	factsPatience   = time.Second
 	factsRetryAfter = 500 * time.Millisecond
 )
 
@@ -43,36 +45,93 @@ type factCache struct {
 	readAt   time.Time
 	failure  error
 	failedAt time.Time
+	reading  chan struct{} // closed when the present attempt to read is over
 }
 
-// serverFacts returns cached facts or reads them with a dedicated connection.
-// Old facts stay in use when the database cannot be asked again. After a failure
-// waiting clients share the answer instead of each trying for seconds.
+// serverFacts returns cached facts, which one login per minute has read again
+// with a dedicated connection. Nobody waits for that unless there are no facts
+// yet: a database that restarts may not answer for seconds. Only after a longer
+// time without logins, a login gives the database a moment to answer first.
+// After a failure waiting clients share the answer instead of each trying.
 // tags: server_facts, failure_recovery
 func (s *Service) serverFacts(ctx context.Context) (*serverFacts, error) {
+	for {
+		s.facts.mu.Lock()
+		value, age := s.facts.value, time.Since(s.facts.readAt)
+		if value != nil && age < factsLifetime {
+			s.facts.mu.Unlock()
+			return value, nil
+		}
+		if failure := s.facts.failure; value == nil && failure != nil && time.Since(s.facts.failedAt) < factsRetryAfter {
+			s.facts.mu.Unlock()
+			return nil, failure
+		}
+		if s.facts.reading == nil {
+			s.facts.reading = make(chan struct{})
+			go s.refreshFacts(s.facts.reading)
+		}
+		reading := s.facts.reading
+		s.facts.mu.Unlock()
+		var patience <-chan time.Time
+		if value != nil {
+			if age < 2*factsLifetime {
+				return value, nil
+			}
+			patience = time.After(factsPatience)
+		}
+		select {
+		case <-reading:
+		case <-patience:
+			return value, nil
+		case <-ctx.Done():
+			return nil, &unavailableError{cause: ctx.Err()}
+		}
+	}
+}
+
+// refreshFacts reads the facts for everyone who waits for reading. Old ones stay
+// in use when the database cannot be asked or says the same.
+// tags: server_facts, failure_recovery
+func (s *Service) refreshFacts(reading chan struct{}) {
+	facts, err := s.readFacts(context.Background())
 	s.facts.mu.Lock()
 	defer s.facts.mu.Unlock()
-	if s.facts.value != nil && time.Since(s.facts.readAt) < factsLifetime {
-		return s.facts.value, nil
+	if s.facts.reading != reading {
+		return // forgetFactsIfChanged knows better; this may be the old server
 	}
-	if s.facts.failure != nil && time.Since(s.facts.failedAt) < factsRetryAfter {
-		return s.facts.value, s.facts.failure
-	}
-	facts, err := s.readFacts(ctx)
-	if err != nil {
-		if s.facts.value != nil {
-			s.facts.readAt = time.Now()
-			return s.facts.value, nil
+	s.endReadingLocked()
+	now, current := time.Now(), s.facts.value
+	switch {
+	case err == nil:
+		if current != nil && current.version != facts.version {
+			s.databaseChanged(current.version, facts.version)
 		}
+		if current == nil || !current.describes(facts) || now.Sub(current.firstRead) > connectionLifetime {
+			s.facts.value = facts
+		}
+		s.facts.readAt, s.facts.failure = now, nil
+	case current != nil:
+		s.facts.readAt = now
+	default:
 		s.databaseFailed(err)
-		s.facts.failure, s.facts.failedAt = &unavailableError{cause: err}, time.Now()
-		return nil, s.facts.failure
+		s.facts.failure, s.facts.failedAt = &unavailableError{cause: err}, now
 	}
-	if s.facts.value != nil && s.facts.value.version != facts.version {
-		s.databaseChanged(s.facts.value.version, facts.version)
+}
+
+// endReadingLocked lets everyone who waits for the facts look again.
+// tags: server_facts
+func (s *Service) endReadingLocked() {
+	if s.facts.reading != nil {
+		close(s.facts.reading)
+		s.facts.reading = nil
 	}
-	s.facts.value, s.facts.readAt, s.facts.failure = facts, time.Now(), nil
-	return facts, nil
+}
+
+// describes reports that f, with the login collations it has learned, is still
+// right for a database with these newer facts.
+// tags: server_facts
+func (f *serverFacts) describes(newer *serverFacts) bool {
+	return f.version == newer.version && f.mariaDB == newer.mariaDB && f.sqlMode == newer.sqlMode && f.defaultID == newer.defaultID
 }
 
 // tags: server_facts
@@ -96,6 +155,7 @@ func (s *Service) forgetFactsIfChanged(version string) {
 	if s.facts.value != nil && s.facts.value.version != version {
 		s.databaseChanged(s.facts.value.version, version)
 		s.facts.value = nil
+		s.endReadingLocked()
 	}
 }
 
@@ -126,6 +186,7 @@ func readServerFacts(ctx context.Context, conn *wire.Conn) (*serverFacts, error)
 		version:   conn.ServerVersion(),
 		sqlMode:   text(row[1]),
 		defaultID: protocol.DefaultCharsetID,
+		firstRead: time.Now(),
 		logins:    make(map[byte]collation),
 	}
 	if id, err := strconv.ParseUint(text(row[3]), 10, 8); err == nil && id > 0 {

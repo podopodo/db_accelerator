@@ -251,5 +251,5 @@ func (s *Service) databaseFailed(err error) {
 	if now-last >= int64(outageLogInterval) && s.outageLoggedAt.CompareAndSwap(last, now) {
 		s.logger.Warn("open database connection failed", "error", err)
 	}
-	s.telemetry.Event("error", "database_unreachable", "Cannot connect to the database: "+strings.TrimPrefix(err.Error(), "wire: dial: "))
+	s.telemetry.Event("error", "database_unreachable", "Cannot connect to the database: "+strings.TrimPrefix(err.Error(), "wire: dial "))
 }
