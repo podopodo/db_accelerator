@@ -11,6 +11,10 @@ import (
 // tags: network_polling
 func Wrap(connection net.Conn) net.Conn { return connection }
 
+// WrapClient is Wrap for the connection of a client.
+// tags: network_polling
+func WrapClient(connection net.Conn) net.Conn { return connection }
+
 // tags: network_polling
 func cpuTime() time.Duration { return 0 }
 

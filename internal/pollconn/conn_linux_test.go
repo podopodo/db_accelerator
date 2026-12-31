@@ -4,9 +4,14 @@ import (
 	"bytes"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
+	"os/exec"
+	"runtime"
+	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -158,6 +163,114 @@ func TestManyConnectionsShareTheProcessors(t *testing.T) {
 	if polledTime.Load() == 0 {
 		t.Error("nobody has polled")
 	}
+}
+
+const clientVariable = "POLLCONN_TEST_CLIENT"
+
+// TestClientProcess is no test. It is the client of the next one, which has to
+// be another program: threads of the same one would take part in Go's
+// scheduling.
+// tags: testkit, network_polling
+func TestClientProcess(t *testing.T) {
+	address, pause, found := strings.Cut(os.Getenv(clientVariable), "/")
+	if !found {
+		t.Skip("used by TestQuietClientsAreServedBesideABusyOne")
+	}
+	wait, err := time.ParseDuration(pause)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connection, err := net.Dial("tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	var took []time.Duration
+	buffer := make([]byte, 8)
+	for began := time.Now(); time.Since(began) < 700*time.Millisecond; {
+		if wait > 0 {
+			time.Sleep(wait)
+		} else if len(took)%300 == 299 {
+			// Now and then even a busy session has to wait for longer. The thread
+			// that watched the network then goes on with this session.
+			time.Sleep(400 * time.Microsecond)
+		}
+		started := time.Now()
+		if _, err := connection.Write(buffer); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.ReadFull(connection, buffer); err != nil {
+			t.Fatal(err)
+		}
+		took = append(took, time.Since(started))
+	}
+	slices.Sort(took)
+	fmt.Printf("MEDIAN %s\n", took[len(took)/2])
+}
+
+// A client that never pauses must not keep the network from being watched for
+// the others. Go itself would notice their data only after up to 10
+// milliseconds.
+// tags: network_polling
+func TestQuietClientsAreServedBesideABusyOne(t *testing.T) {
+	if cpuLimit() < 3 {
+		t.Skip("needs processors for the clients as well")
+	}
+	setGate(t, 2, true, true)
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(2))
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sessions sync.WaitGroup
+	defer sessions.Wait()
+	defer listener.Close()
+	go func() {
+		for {
+			connection, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			sessions.Add(1)
+			go func() {
+				defer sessions.Done()
+				defer connection.Close()
+				defer Session()()
+				near, buffer := WrapClient(connection), make([]byte, 8)
+				for {
+					count, err := near.Read(buffer)
+					if err != nil {
+						return
+					}
+					_, _ = near.Write(buffer[:count])
+				}
+			}()
+		}
+	}()
+	median := func(pause string) time.Duration {
+		client := exec.Command(os.Args[0], "-test.run=^TestClientProcess$")
+		client.Env = append(os.Environ(), clientVariable+"="+listener.Addr().String()+"/"+pause)
+		out, err := client.Output()
+		_, value, _ := strings.Cut(string(out), "MEDIAN ")
+		value, _, _ = strings.Cut(value, "\n")
+		result, parseError := time.ParseDuration(value)
+		if err != nil || parseError != nil {
+			t.Errorf("client: %v %v %s", err, parseError, out)
+		}
+		return result
+	}
+	// The machine that runs the test may be busy with other things.
+	var quiet time.Duration
+	for range 5 {
+		busy := make(chan struct{})
+		go func() { defer close(busy); median("0s") }()
+		quiet = median("2ms")
+		<-busy
+		if quiet < 700*time.Microsecond {
+			return
+		}
+	}
+	t.Errorf("beside a busy client, half of the answers took longer than %s", quiet)
 }
 
 // tags: network_polling

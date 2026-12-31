@@ -22,7 +22,7 @@ More connections do not make a database faster. When the console shows waiting s
 
 - **Place.** The way between the application, the accelerator and the database counts for every statement. Avoid a load balancer or another proxy in between.
 - **Processors.** The accelerator uses only as many as the load needs, within the CPU limit of its container. Do not set `GOMAXPROCS`, unless you want a fixed number.
-- **`server.low_latency`** is on by default and works on Linux. While processors are idle, connections look for the answer of a small statement for up to 0.2 ms instead of going to sleep. This takes processor time, at most half of the accelerator's processors, and stops when they are needed for other work. An accelerator without traffic uses less than 1% of one processor. Set it to `false` if you pay for processor time.
+- **`server.low_latency`** is on by default and works on Linux. While processors are idle, connections look for the answer of a small statement for up to 0.2 ms instead of going to sleep. While only one client is active, its connection also looks for the next statement for up to 1 ms. This takes processor time, at most half of the accelerator's processors, and stops when they are needed for other work. An accelerator without traffic uses less than 1% of one processor. Set it to `false` if you pay for processor time.
 - **Encryption to the database** costs about 0.015 ms for each statement. On a network that only you use, `upstream.tls_mode: disabled` saves it.
 
 ## The database account

@@ -13,12 +13,24 @@ import (
 type conn struct {
 	*net.TCPConn
 	raw      syscall.RawConn
+	client   uint64 // number of the client, 0 for a connection to the database
 	receive  func(descriptor uintptr) bool
 	forecast forecast
+	awakeAt  time.Time // when this connection last slept or woke another thread
 
 	data  []byte // where receive stores its result
 	count int
 	errno error
+}
+
+// WrapClient is Wrap for the connection of a client.
+// tags: network_polling
+func WrapClient(connection net.Conn) net.Conn {
+	wrapped := Wrap(connection)
+	if c, ok := wrapped.(*conn); ok {
+		c.client = clients.Add(1)
+	}
+	return wrapped
 }
 
 // Wrap returns connection with polling reads, or unchanged when it is not a
@@ -48,19 +60,31 @@ func (c *conn) Read(data []byte) (int, error) {
 		return c.TCPConn.Read(data)
 	}
 	if count, done, err := c.attempt(data); done {
+		if c.client != 0 {
+			arrived(c.client, time.Now())
+		}
 		return count, err
 	}
 	working.Add(-1)
 	defer working.Add(1)
 	started := time.Now()
 	count, done, err := 0, false, error(nil)
-	if budget := c.forecast.budget(); budget > 0 && claim(started) {
+	only := func() bool { return c.client != 0 && onlyActive(c.client, started) }
+	if budget := c.forecast.budget(only); budget > 0 && claim(started) {
 		count, done, err = c.poll(data, started, budget)
 	}
 	if !done {
 		count, err = c.TCPConn.Read(data)
 	}
-	c.forecast.learn(time.Since(started))
+	waited := time.Since(started)
+	now := started.Add(waited)
+	if !done {
+		c.awakeAt = now
+	}
+	c.forecast.learn(waited)
+	if c.client != 0 {
+		arrived(c.client, now)
+	}
 	return count, err
 }
 
@@ -71,6 +95,13 @@ func (c *conn) poll(data []byte, started time.Time, budget time.Duration) (count
 	defer polling.Add(-1)
 	waited := time.Duration(0)
 	for !done && waited <= budget && !crowded() {
+		if now := started.Add(waited); now.Sub(c.awakeAt) > relief && inCompany(now) {
+			c.awakeAt = now
+			go func() {}() // wakes a thread, if one sleeps
+		}
+		if budget == thinkingBudget && latestClient.Load() != c.client {
+			break
+		}
 		yield()
 		count, done, err = c.attempt(data)
 		now := time.Since(started)

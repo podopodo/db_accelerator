@@ -12,6 +12,8 @@ func setGate(t *testing.T, count int32, hasSpare, hasAmple bool) {
 	spare.Store(hasSpare)
 	ample.Store(hasAmple)
 	pausedTo.Store(0)
+	latestClient.Store(0)
+	latestSince.Store(0)
 	t.Cleanup(func() {
 		processors.Store(0)
 		spare.Store(false)
@@ -28,11 +30,11 @@ func setGate(t *testing.T, count int32, hasSpare, hasAmple bool) {
 // tags: network_polling
 func TestForecastFollowsRecentWaits(t *testing.T) {
 	setGate(t, 4, true, true)
-	const quick, slow, idle = 20 * time.Microsecond, 120 * time.Microsecond, 5 * time.Millisecond
-	f := newForecast()
+	const quick, slow, thinking, idle = 20 * time.Microsecond, 120 * time.Microsecond, 400 * time.Microsecond, 5 * time.Millisecond
+	f, only := newForecast(), false
 	expect := func(what string, want time.Duration) {
 		t.Helper()
-		if got := f.budget(); got != want {
+		if got := f.budget(func() bool { return only }); got != want {
 			t.Fatalf("%s: budget = %s, want %s", what, got, want)
 		}
 	}
@@ -51,10 +53,47 @@ func TestForecastFollowsRecentWaits(t *testing.T) {
 	ample.Store(false)
 	expect("when answers take longer and there is other work", 0)
 	ample.Store(true)
+	learn(thinking, thinking, thinking)
+	expect("when a client works between statements, and others are active", 0)
+	only = true
+	expect("when the only client works between statements", thinkingBudget)
 	learn(idle, idle, idle)
 	expect("when the client pauses every time", 0)
 	learn(quick, quick, quick)
 	expect("when it no longer does", shortBudget)
+}
+
+// tags: network_polling
+func TestActiveClientsAreTold(t *testing.T) {
+	setGate(t, 4, true, true)
+	now := time.Now()
+	after := func(pause time.Duration) time.Time {
+		now = now.Add(pause)
+		return now
+	}
+	expect := func(what string, client uint64, only, company bool) {
+		t.Helper()
+		if got := onlyActive(client, now); got != only {
+			t.Errorf("%s: only active = %t", what, got)
+		}
+		if got := inCompany(now); got != company {
+			t.Errorf("%s: in company = %t", what, got)
+		}
+	}
+	const first, second = 1 << 40, 1<<40 + 1
+	arrived(first, now)
+	expect("just arrived", first, false, true)
+	arrived(first, after(2*alone))
+	expect("nobody else for a moment", first, true, true)
+	arrived(first, after(2*company))
+	expect("nobody else for long", first, true, false)
+	arrived(second, after(time.Microsecond))
+	expect("another one arrives", first, false, true)
+	expect("the other one itself", second, false, true)
+	arrived(first, after(company/2))
+	arrived(second, after(company/2))
+	arrived(first, after(company/2))
+	expect("both now and then", first, false, true)
 }
 
 // tags: network_polling
